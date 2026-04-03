@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Agent Sentinel</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">OWS HACKATHON MVP</p>
+          <h1>Agent Sentinel</h1>
+          <p class="sub">
+            Policy-gated wallet safety for AI agents.
+          </p>
+        </div>
+        <div class="actions">
+          <button id="setup-btn">Initialize</button>
+          <button id="reset-btn" class="ghost">Reset</button>
+        </div>
+      </header>
+
+      <section class="grid">
+        <article class="card">
+          <h2>Status</h2>
+          <dl class="meta">
+            <div><dt>State</dt><dd id="status">uninitialized</dd></div>
+            <div><dt>Balance</dt><dd id="balance">$0.00</dd></div>
+            <div><dt>Spent</dt><dd id="spent">$0.00</dd></div>
+            <div><dt>Heartbeat</dt><dd id="heartbeat">-</dd></div>
+          </dl>
+          <p id="freeze-reason" class="note">No freeze reason.</p>
+        </article>
+
+        <article class="card">
+          <h2>Simulator</h2>
+          <div class="stack">
+            <button data-action="safe">Safe Spend</button>
+            <button data-action="overspend">Overspend</button>
+            <button data-action="vendor">Unknown Vendor</button>
+            <button id="heartbeat-btn" class="ghost">Send Heartbeat</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <h2>Audit Log</h2>
+          <pre id="events" class="events">No events yet.</pre>
+        </article>
+      </section>
+    </main>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
