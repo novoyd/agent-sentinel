@@ -14,10 +14,26 @@ const presetActionsEmpty = document.getElementById("preset-actions-empty");
 const overspendBtn = document.getElementById("overspend-btn");
 const badTargetBtn = document.getElementById("bad-target-btn");
 const recoverBtn = document.getElementById("recover-btn");
+const executionModal = document.getElementById("execution-modal");
+const executionTitle = document.getElementById("execution-title");
+const executionSubtitle = document.getElementById("execution-subtitle");
+const executionVendor = document.getElementById("execution-vendor");
+const executionMethod = document.getElementById("execution-method");
+const executionPrice = document.getElementById("execution-price");
+const executionEndpoint = document.getElementById("execution-endpoint");
+const executionEmpty = document.getElementById("execution-empty");
+const executionFields = document.getElementById("execution-fields");
+const executionError = document.getElementById("execution-error");
+const executionForm = document.getElementById("execution-form");
+const executionCloseBtn = document.getElementById("execution-close-btn");
+const executionCancelBtn = document.getElementById("execution-cancel-btn");
+const executionSubmitBtn = document.getElementById("execution-submit-btn");
 
 // OWS metadata
-const owsWallet = document.getElementById("ows-wallet");
-const owsRecovery = document.getElementById("ows-recovery");
+const owsAgentSolana = document.getElementById("ows-agent-solana");
+const owsAgentBase = document.getElementById("ows-agent-base");
+const owsRecoverySolana = document.getElementById("ows-recovery-solana");
+const owsRecoveryBase = document.getElementById("ows-recovery-base");
 const owsPolicy = document.getElementById("ows-policy");
 const owsKey = document.getElementById("ows-key");
 const owsLeaseExpiry = document.getElementById("ows-lease-expiry");
@@ -38,8 +54,9 @@ const savePolicyBtn = document.getElementById("save-policy-btn");
 
 let configDirty = false;
 let configStatusLockUntil = 0;
-let solanaPresetSnapshot = null;
+let curatedPresetSnapshots = new Map();
 let approvedPresetServices = [];
+let currentExecutionContext = null;
 
 // --- Helpers ---
 async function fetchJson(url, options = {}) {
@@ -69,6 +86,18 @@ function truncate(str, len) {
   return str.slice(0, len) + "...";
 }
 
+function walletAddressFor(wallet, chain) {
+  if (!wallet) {
+    return "-";
+  }
+
+  const address = wallet.addresses_by_chain?.[chain]
+    || (wallet.chain === chain ? wallet.address : null)
+    || null;
+
+  return truncate(address, 20) || "-";
+}
+
 function bridgeLabel(mode) {
   switch (mode) {
     case "cli":
@@ -80,13 +109,30 @@ function bridgeLabel(mode) {
   }
 }
 
-async function loadSolanaPresetServices() {
-  if (solanaPresetSnapshot) {
-    return solanaPresetSnapshot.services || [];
+async function loadPresetServices(endpoint) {
+  if (curatedPresetSnapshots.has(endpoint)) {
+    const snapshot = curatedPresetSnapshots.get(endpoint);
+    return (snapshot.services || []).map((service) => ({
+      ...service,
+      network: service.network || snapshot.network || null,
+    }));
   }
 
-  solanaPresetSnapshot = await fetchJson("/api/presets/solana-x402");
-  return solanaPresetSnapshot.services || [];
+  const snapshot = await fetchJson(endpoint);
+  curatedPresetSnapshots.set(endpoint, snapshot);
+  return (snapshot.services || []).map((service) => ({
+    ...service,
+    network: service.network || snapshot.network || null,
+  }));
+}
+
+async function loadCuratedPresetServices() {
+  const [solanaServices, baseDemoServices] = await Promise.all([
+    loadPresetServices("/api/presets/solana-x402"),
+    loadPresetServices("/api/presets/base-x402-demo"),
+  ]);
+
+  return [...solanaServices, ...baseDemoServices];
 }
 
 async function fetchServiceSchema(url) {
@@ -145,6 +191,16 @@ function formatVendorLabel(vendor) {
     .join(" ");
 }
 
+function serviceLabel(service) {
+  return service.display_name || formatVendorLabel(service.vendor);
+}
+
+function formatNetworkLabel(network) {
+  return String(network || "")
+    .replace(/[-_]+/g, " ")
+    .replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
 function formatPriceUsdc(amount) {
   const value = Number(amount) || 0;
   if (value < 0.01) {
@@ -154,6 +210,28 @@ function formatPriceUsdc(amount) {
     return value.toFixed(2);
   }
   return value.toFixed(2);
+}
+
+function defaultInputValue(fieldName, fieldSpec = {}) {
+  const defaults = {
+    query: "solana",
+    searchQuery: "solana",
+    base: "solana",
+    limit: "10",
+    prompt: "Give me a short Solana market report.",
+    roomId: "sentinel-demo",
+    userId: "sentinel-agent",
+  };
+
+  if (fieldName in defaults) {
+    return defaults[fieldName];
+  }
+
+  if (fieldSpec.required) {
+    return "sentinel";
+  }
+
+  return "";
 }
 
 function coercePromptValue(rawValue, fieldSpec = {}) {
@@ -170,95 +248,145 @@ function coercePromptValue(rawValue, fieldSpec = {}) {
   return trimmed;
 }
 
-async function collectExecutionConfig(service) {
-  const schema = await fetchServiceSchema(service.target_value);
+function resetExecutionModal() {
+  executionFields.innerHTML = "";
+  executionError.textContent = "";
+  executionError.className = "config-status";
+  executionEmpty.textContent = "This service does not publish any extra input fields. You can execute it directly.";
+  executionEmpty.classList.add("hidden");
+  currentExecutionContext = null;
+}
+
+function closeExecutionModal() {
+  executionModal.classList.add("hidden");
+  document.body.style.overflow = "";
+  executionSubmitBtn.disabled = false;
+  resetExecutionModal();
+}
+
+function renderExecutionField(sectionLabel, kind, name, spec = {}) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "execution-field";
+
+  const label = document.createElement("label");
+  label.textContent = `${name}${spec.required ? " *" : ""}`;
+  label.htmlFor = `execution-${kind}-${name}`;
+  wrapper.appendChild(label);
+
+  const input = document.createElement(kind === "raw_json" ? "textarea" : "input");
+  input.id = `execution-${kind}-${name}`;
+  input.dataset.section = sectionLabel;
+  input.dataset.fieldKind = kind;
+  input.dataset.fieldName = name;
+  input.dataset.required = spec.required ? "true" : "false";
+  input.dataset.valueType = spec.type || "string";
+  input.placeholder = spec.description || "";
+
+  if (kind !== "raw_json") {
+    input.type = spec.type === "number" ? "number" : "text";
+    if (spec.type === "number") {
+      input.step = "any";
+    }
+  }
+
+  input.value = defaultInputValue(name, spec);
+  wrapper.appendChild(input);
+
+  if (spec.description) {
+    const helper = document.createElement("small");
+    helper.textContent = spec.description;
+    wrapper.appendChild(helper);
+  }
+
+  return wrapper;
+}
+
+function renderExecutionSection(title, kind, entries) {
+  const section = document.createElement("div");
+  section.className = "execution-section";
+
+  const heading = document.createElement("div");
+  heading.className = "execution-section-title";
+  heading.textContent = title;
+  section.appendChild(heading);
+
+  entries.forEach(([name, spec]) => {
+    section.appendChild(renderExecutionField(title, kind, name, spec || {}));
+  });
+
+  return section;
+}
+
+function renderAdvancedJsonSection() {
+  const details = document.createElement("details");
+  details.className = "execution-advanced";
+
+  const summary = document.createElement("summary");
+  summary.textContent = "Advanced JSON body (optional)";
+  details.appendChild(summary);
+
+  const note = document.createElement("p");
+  note.className = "execution-advanced-note";
+  note.textContent = "Only use this if the service requires a custom POST payload. Most services should be tried directly first.";
+  details.appendChild(note);
+
+  details.appendChild(
+    renderExecutionSection("JSON Body", "raw_json", [
+      [
+        "json_body",
+        {
+          description: "Paste a valid JSON object if you need to override the default request body.",
+        },
+      ],
+    ]),
+  );
+
+  return details;
+}
+
+function openExecutionModal(service, schema) {
+  resetExecutionModal();
+
   const input = schema.input || {};
   const method = String(input.method || "GET").toUpperCase();
-  let requestUrl = ensureHttpsUrl(schema.resource || service.target_value);
-  let httpBody = null;
+  const resource = ensureHttpsUrl(schema.resource || service.target_value);
+  const queryEntries = Object.entries(input.queryParams || {});
+  const bodyEntries = Object.entries(input.bodyFields || {});
+  const needsRawJson = method !== "GET" && bodyEntries.length === 0;
 
-  const queryParams = input.queryParams || {};
-  const queryEntries = Object.entries(queryParams);
-  if (queryEntries.length > 0) {
-    const url = new URL(requestUrl);
-    for (const [name, spec] of queryEntries) {
-      const required = Boolean(spec?.required);
-      const description = spec?.description ? `\n${spec.description}` : "";
-      const rawValue = window.prompt(
-        `${service.vendor}: ${name}${required ? " (required)" : " (optional)"}${description}`,
-        "",
-      );
-
-      if (rawValue === null) {
-        return null;
-      }
-
-      const trimmed = rawValue.trim();
-      if (!trimmed) {
-        if (required) {
-          window.alert(`Missing required query param: ${name}`);
-          return null;
-        }
-        continue;
-      }
-
-      url.searchParams.set(name, trimmed);
-    }
-    requestUrl = url.toString();
-  }
-
-  const bodyFields = input.bodyFields || {};
-  const bodyEntries = Object.entries(bodyFields);
-  if (bodyEntries.length > 0) {
-    const payload = {};
-    for (const [name, spec] of bodyEntries) {
-      const required = Boolean(spec?.required);
-      const description = spec?.description ? `\n${spec.description}` : "";
-      const rawValue = window.prompt(
-        `${service.vendor}: ${name}${required ? " (required)" : " (optional)"}${description}`,
-        "",
-      );
-
-      if (rawValue === null) {
-        return null;
-      }
-
-      const trimmed = rawValue.trim();
-      if (!trimmed) {
-        if (required) {
-          window.alert(`Missing required body field: ${name}`);
-          return null;
-        }
-        continue;
-      }
-
-      payload[name] = coercePromptValue(trimmed, spec || {});
-    }
-
-    if (Object.keys(payload).length > 0) {
-      httpBody = JSON.stringify(payload);
-    }
-  } else if (method !== "GET") {
-    const freeformBody = window.prompt(
-      `${service.vendor} expects ${method}. Paste optional JSON body, or leave blank for none.`,
-      "",
-    );
-
-    if (freeformBody === null) {
-      return null;
-    }
-
-    if (freeformBody.trim()) {
-      httpBody = freeformBody.trim();
-    }
-  }
-
-  return {
-    url: requestUrl,
-    httpMethod: method,
-    httpBody,
+  currentExecutionContext = {
+    service,
     schema,
+    resource,
+    method,
   };
+
+  executionTitle.textContent = `Execute ${serviceLabel(service)}`;
+  executionSubtitle.textContent = service.notes || schema.description || "Review the request shape and execute the approved service.";
+  executionVendor.textContent = serviceLabel(service);
+  executionMethod.textContent = method;
+  executionPrice.textContent = `${formatPriceUsdc(service.price_usdc)} USDC`;
+  executionEndpoint.textContent = normalizeDestination(resource);
+
+  if (queryEntries.length > 0) {
+    executionFields.appendChild(renderExecutionSection("Query Params", "query", queryEntries));
+  }
+
+  if (bodyEntries.length > 0) {
+    executionFields.appendChild(renderExecutionSection("JSON Body", "body", bodyEntries));
+  } else if (needsRawJson) {
+    executionEmpty.textContent = "This service does not publish a request schema. Try executing it directly first, or expand the advanced body section if you need to send custom JSON.";
+    executionFields.appendChild(renderAdvancedJsonSection());
+  }
+
+  if (queryEntries.length === 0 && bodyEntries.length === 0 && !needsRawJson) {
+    executionEmpty.classList.remove("hidden");
+  } else if (needsRawJson) {
+    executionEmpty.classList.remove("hidden");
+  }
+
+  executionModal.classList.remove("hidden");
+  document.body.style.overflow = "hidden";
 }
 
 function renderPresetActions() {
@@ -286,8 +414,8 @@ function renderPresetActions() {
 
     button.innerHTML = `
       <span class="preset-action-main">
-        <strong>${formatVendorLabel(service.vendor)}</strong>
-        <small>${normalizeDestination(service.target_value)}</small>
+        <strong>${serviceLabel(service)}</strong>
+        <small>${normalizeDestination(service.target_value)}${service.network ? ` · ${formatNetworkLabel(service.network)}` : ""}</small>
       </span>
       <span class="preset-action-price">${formatPriceUsdc(service.price_usdc)} USDC</span>
     `;
@@ -297,7 +425,7 @@ function renderPresetActions() {
 }
 
 async function syncApprovedPresetServices(policy = {}) {
-  const services = await loadSolanaPresetServices();
+  const services = await loadCuratedPresetServices();
   const allowedRules = policy.allowed_vendor_targets || [];
   const allowedVendors = new Set((policy.allowed_vendors || []).map((vendor) => String(vendor || "").trim().toLowerCase()));
 
@@ -464,8 +592,8 @@ function buildPresetActionPayload(service, executionConfig = {}) {
       target_value: executionConfig.url || service.target_value,
     },
     amount_usd: Number(service.price_usdc) || 0,
-    chain: "solana",
-    reason: `Pay approved Solana x402 service ${service.vendor}`,
+    chain: service.network || "solana",
+    reason: `Pay approved x402 service ${service.vendor}`,
     execute_now: true,
     http_method: executionConfig.httpMethod || "GET",
     http_body: executionConfig.httpBody ?? null,
@@ -498,6 +626,70 @@ function buildBadTargetPayload() {
       target_value: "https://evil.example/x402/rogue-endpoint",
     },
     reason: `Bad target test for approved service ${service.vendor}`,
+  };
+}
+
+function gatherExecutionConfigFromModal() {
+  if (!currentExecutionContext) {
+    return null;
+  }
+
+  const url = new URL(currentExecutionContext.resource);
+  const bodyPayload = {};
+  let rawJsonBody = "";
+
+  executionError.textContent = "";
+  executionError.className = "config-status";
+
+  const fields = executionFields.querySelectorAll("[data-field-name]");
+  for (const field of fields) {
+    const value = field.value.trim();
+    const required = field.dataset.required === "true";
+    const fieldKind = field.dataset.fieldKind;
+    const fieldName = field.dataset.fieldName;
+
+    if (!value) {
+      if (required) {
+        executionError.textContent = `${fieldName} is required.`;
+        executionError.className = "config-status status-error";
+        field.focus();
+        return null;
+      }
+      continue;
+    }
+
+    if (fieldKind === "query") {
+      url.searchParams.set(fieldName, value);
+      continue;
+    }
+
+    if (fieldKind === "body") {
+      bodyPayload[fieldName] = coercePromptValue(value, { type: field.dataset.valueType });
+      continue;
+    }
+
+    if (fieldKind === "raw_json") {
+      rawJsonBody = value;
+    }
+  }
+
+  let httpBody = null;
+  if (Object.keys(bodyPayload).length > 0) {
+    httpBody = JSON.stringify(bodyPayload);
+  } else if (rawJsonBody) {
+    try {
+      httpBody = JSON.stringify(JSON.parse(rawJsonBody));
+    } catch {
+      executionError.textContent = "Raw JSON body must be valid JSON.";
+      executionError.className = "config-status status-error";
+      return null;
+    }
+  }
+
+  return {
+    url: url.toString(),
+    httpMethod: currentExecutionContext.method,
+    httpBody,
   };
 }
 
@@ -538,8 +730,10 @@ async function refreshStatus() {
     }
 
     // OWS metadata
-    owsWallet.textContent = data.agent_wallet ? truncate(data.agent_wallet.address, 20) : "-";
-    owsRecovery.textContent = data.recovery_wallet ? truncate(data.recovery_wallet.address, 20) : "-";
+    owsAgentSolana.textContent = walletAddressFor(data.agent_wallet, "solana");
+    owsAgentBase.textContent = walletAddressFor(data.agent_wallet, "base");
+    owsRecoverySolana.textContent = walletAddressFor(data.recovery_wallet, "solana");
+    owsRecoveryBase.textContent = walletAddressFor(data.recovery_wallet, "base");
     owsPolicy.textContent = data.ows_policy_id || "-";
     owsKey.textContent = data.ows_key_id ? truncate(data.ows_key_id, 16) : (s === "frozen" ? "REVOKED" : "-");
     owsLeaseExpiry.textContent = data.lease_expires_at
@@ -549,7 +743,7 @@ async function refreshStatus() {
 
     // Policy
     policyMax.textContent = `$${data.policy.max_spend_per_tx}`;
-    policyVendors.textContent = data.policy.allowed_vendors.join(", ");
+    policyVendors.textContent = data.policy.allowed_vendors.join(", ") || "-";
     policyTargets.textContent = (data.policy.allowed_vendor_targets || [])
       .flatMap((rule) => (rule.allowed_values || []).map((value) => `${rule.vendor} -> ${value}`))
       .slice(0, 4)
@@ -615,6 +809,20 @@ recoverBtn.addEventListener("click", async () => {
   await refreshStatus();
 });
 
+executionCloseBtn.addEventListener("click", closeExecutionModal);
+executionCancelBtn.addEventListener("click", closeExecutionModal);
+executionModal.addEventListener("click", (event) => {
+  if (event.target === executionModal) {
+    closeExecutionModal();
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !executionModal.classList.contains("hidden")) {
+    closeExecutionModal();
+  }
+});
+
 presetActions.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-preset-index]");
   if (!button) {
@@ -629,18 +837,41 @@ presetActions.addEventListener("click", async (event) => {
 
   button.disabled = true;
   try {
-    const executionConfig = await collectExecutionConfig(service);
-    if (!executionConfig) {
-      return;
-    }
-
-    await fetchJson("/api/agent-action", {
-      method: "POST",
-      body: JSON.stringify(buildPresetActionPayload(service, executionConfig)),
-    });
-    await refreshStatus();
+    const schema = await fetchServiceSchema(service.target_value);
+    openExecutionModal(service, schema);
   } finally {
     button.disabled = false;
+  }
+});
+
+executionForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+
+  if (!currentExecutionContext) {
+    return;
+  }
+
+  const executionConfig = gatherExecutionConfigFromModal();
+  if (!executionConfig) {
+    return;
+  }
+
+  executionSubmitBtn.disabled = true;
+  executionError.textContent = "Executing service...";
+  executionError.className = "config-status status-working";
+
+  try {
+    await fetchJson("/api/agent-action", {
+      method: "POST",
+      body: JSON.stringify(buildPresetActionPayload(currentExecutionContext.service, executionConfig)),
+    });
+    closeExecutionModal();
+    await refreshStatus();
+  } catch (error) {
+    executionError.textContent = `Execution failed: ${error.message}`;
+    executionError.className = "config-status status-error";
+  } finally {
+    executionSubmitBtn.disabled = false;
   }
 });
 

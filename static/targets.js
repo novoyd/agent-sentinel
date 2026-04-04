@@ -7,6 +7,7 @@ const targetsStatus = document.getElementById("targets-status");
 const bulkInput = document.getElementById("bulk-input");
 const bulkImportBtn = document.getElementById("bulk-import-btn");
 const importSolanaPresetBtn = document.getElementById("import-solana-preset-btn");
+const importBaseDemoBtn = document.getElementById("import-base-demo-btn");
 const addRowBtn = document.getElementById("add-row-btn");
 const saveTargetsBtn = document.getElementById("save-targets-btn");
 
@@ -53,6 +54,14 @@ async function fetchJson(url, options = {}) {
 
 async function fetchSolanaPreset() {
   const payload = await fetchJson("/api/presets/solana-x402");
+  return (payload.services || []).map((service) => ({
+    vendor: service.vendor,
+    target_value: service.target_value,
+  }));
+}
+
+async function fetchBaseDemoPreset() {
+  const payload = await fetchJson("/api/presets/base-x402-demo");
   return (payload.services || []).map((service) => ({
     vendor: service.vendor,
     target_value: service.target_value,
@@ -190,8 +199,8 @@ function renderRows() {
   localRows.forEach((row, index) => {
     const tr = document.createElement("tr");
     tr.innerHTML = `
-      <td><input data-field="vendor" type="text" value="${row.vendor}" placeholder="openai" /></td>
-      <td><input data-field="target_value" type="text" value="${row.target_value}" placeholder="https://api.openai.com/v1" /></td>
+      <td><input data-field="vendor" type="text" value="${row.vendor}" placeholder="my-service" /></td>
+      <td><input data-field="target_value" type="text" value="${row.target_value}" placeholder="https://example.com/api" /></td>
       <td><button class="ghost target-remove-btn" data-index="${index}" type="button">Remove</button></td>
     `;
     targetsRows.appendChild(tr);
@@ -294,6 +303,23 @@ async function importSolanaPreset() {
   }
 }
 
+async function importBaseDemoPreset() {
+  importBaseDemoBtn.disabled = true;
+  setStatus("Loading live Base demo service...", "working");
+
+  try {
+    const preset = await fetchBaseDemoPreset();
+    importRules(
+      preset,
+      `Imported ${preset.length} live Base demo service.`,
+    );
+  } catch (error) {
+    setStatus(`Failed to load Base demo: ${error.message}`, "error");
+  } finally {
+    importBaseDemoBtn.disabled = false;
+  }
+}
+
 async function saveTargets() {
   syncRowInputs();
 
@@ -372,6 +398,7 @@ async function loadTargets() {
 
 bulkImportBtn.addEventListener("click", importBulkRules);
 importSolanaPresetBtn.addEventListener("click", importSolanaPreset);
+importBaseDemoBtn.addEventListener("click", importBaseDemoPreset);
 addRowBtn.addEventListener("click", () => addRow());
 saveTargetsBtn.addEventListener("click", saveTargets);
 

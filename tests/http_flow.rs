@@ -82,6 +82,21 @@ async fn integration_http_flow_covers_setup_policy_actions_and_recovery() {
     assert_eq!(service_schema_json["input"]["method"], "GET");
     assert_eq!(service_schema_json["input"]["queryParams"]["query"]["required"], true);
 
+    let base_demo_preset = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/presets/base-x402-demo")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(base_demo_preset.status(), StatusCode::OK);
+    let base_demo_json = json_response(base_demo_preset).await;
+    assert_eq!(base_demo_json["services"][0]["network"], "base");
+
     let policy_update = app
         .clone()
         .oneshot(

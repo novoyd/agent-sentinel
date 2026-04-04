@@ -1,4 +1,5 @@
 use crate::types::WalletInfo;
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// Full OWS lifecycle trait.
@@ -48,10 +49,23 @@ impl OwsBridge for MockBridge {
             ),
             _ => format!("0x{}", random_from_alphabet(40, "0123456789abcdef")),
         };
+        let mut addresses_by_chain = BTreeMap::new();
+        addresses_by_chain.insert(
+            "solana".to_string(),
+            random_from_alphabet(
+                32,
+                "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz123456789",
+            ),
+        );
+        addresses_by_chain.insert(
+            "base".to_string(),
+            format!("0x{}", random_from_alphabet(40, "0123456789abcdef")),
+        );
         Ok(WalletInfo {
             name: name.to_string(),
             address,
             chain: chain.to_string(),
+            addresses_by_chain,
         })
     }
 
@@ -193,6 +207,38 @@ impl CliBridge {
         })
     }
 
+    fn extract_address_after_arrow(line: &str) -> Option<String> {
+        line.split(['\u{2192}', '>'])
+            .nth(1)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned)
+    }
+
+    fn extract_known_addresses(output: &str) -> BTreeMap<String, String> {
+        let mut addresses = BTreeMap::new();
+
+        for line in output.lines().map(str::trim) {
+            if let Some(address) = line
+                .contains("solana:")
+                .then(|| Self::extract_address_after_arrow(line))
+                .flatten()
+            {
+                addresses.entry("solana".to_string()).or_insert(address);
+            }
+
+            if let Some(address) = (line.contains("eip155:8453")
+                || line.to_ascii_lowercase().starts_with("base"))
+                .then(|| Self::extract_address_after_arrow(line))
+                .flatten()
+            {
+                addresses.entry("base".to_string()).or_insert(address);
+            }
+        }
+
+        addresses
+    }
+
     fn extract_key_id(output: &str) -> Option<String> {
         output
             .split_whitespace()
@@ -225,12 +271,19 @@ impl OwsBridge for CliBridge {
 
         let output = self.run_command(&["wallet", "create", "--name", name])?;
 
-        let address = Self::extract_chain_address(&output, chain).unwrap_or_else(|| "unknown".to_string());
+        let mut addresses_by_chain = Self::extract_known_addresses(&output);
+        let address = Self::extract_chain_address(&output, chain)
+            .or_else(|| addresses_by_chain.get(chain).cloned())
+            .unwrap_or_else(|| "unknown".to_string());
+        addresses_by_chain
+            .entry(chain.to_string())
+            .or_insert_with(|| address.clone());
 
         Ok(WalletInfo {
             name: name.to_string(),
             address,
             chain: chain.to_string(),
+            addresses_by_chain,
         })
     }
 

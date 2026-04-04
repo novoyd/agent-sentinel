@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Agent Sentinel Targets</title>
-    <link rel="stylesheet" href="/styles.css?v=20260404-1038" />
+    <link rel="stylesheet" href="/styles.css?v=20260404-1248" />
   </head>
   <body>
     <main class="app">
@@ -37,14 +37,18 @@
           <h2>Bulk Import</h2>
           <p class="card-sub">Paste one rule per line as <code>name,url</code>.</p>
           <div class="targets-bulk">
-            <textarea id="bulk-input" rows="8" placeholder="openai,https://api.openai.com/v1&#10;allium,https://api.allium.so"></textarea>
+            <textarea id="bulk-input" rows="8" placeholder="my-service,https://example.com/api&#10;another-service,https://vendor.dev/endpoint"></textarea>
             <div class="actions">
               <button id="bulk-import-btn">Import Rules</button>
               <button id="import-solana-preset-btn" class="ghost" type="button">Import Solana x402 Preset</button>
+              <button id="import-base-demo-btn" class="ghost" type="button">Import Live Base Demo</button>
               <button id="add-row-btn" class="ghost" type="button">Add Empty Row</button>
             </div>
             <p class="card-sub">
               Preset imports the 10 live services we found whose x402 payment network is currently <code>solana</code>.
+            </p>
+            <p class="card-sub">
+              Live Base demo imports one minimal-input x402 service that should work end-to-end with the current OWS CLI once the wallet has Base USDC.
             </p>
             <p id="targets-status" class="card-sub config-status">No local changes.</p>
           </div>
@@ -76,6 +80,6 @@
       </section>
     </main>
 
-    <script src="/targets.js?v=20260404-1038"></script>
+    <script src="/targets.js?v=20260404-1248"></script>
   </body>
 </html>

@@ -44,7 +44,9 @@ The core question is: **"Is this agent still safe to trust with wallet access at
 - Prevents duplicate service names and duplicate destination URLs in the approved-destinations registry
 - Discovers x402 request schemas live so approved services can ask for required query params or POST bodies
 - Executes approved `pay_api` actions through real `ows pay request`
+- Ships with a curated low-cost Base x402 demo service for the current turnkey live payment path
 - Supports frozen-state recovery inspection through real `ows fund balance`
+- Shows both Solana and Base addresses for the agent and recovery wallets in the dashboard
 - Shows operators the full audit trail in a live dashboard
 - Ships with an example client another team can integrate against quickly
 
@@ -57,11 +59,12 @@ The core question is: **"Is this agent still safe to trust with wallet access at
   - `CliBridge` (real OWS CLI) used when `ows` is installed
   - `MockBridge` fallback when CLI is not available
 
-The current MVP is intentionally **Solana-first**:
+The product is still operationally **Solana-first**, but it now has one curated **Base** demo execution path:
 
-- setup uses `"solana"` as the default chain
-- the mock bridge emits Solana-style base58-looking addresses
-- simulator actions currently target `"solana"`
+- setup still uses `"solana"` as the primary wallet lifecycle chain
+- the dashboard now shows both `Solana` and `Base` addresses for agent and recovery wallets
+- the Solana x402 preset is still useful for approved-destination management and schema discovery
+- the cheapest currently turnkey live payment path is the Base demo preset (`x402-protected-demo`)
 
 ## Core Policy Rules
 
@@ -75,26 +78,35 @@ The main demo intentionally keeps policy simple:
 Current defaults:
 
 - max spend per tx: `$25`
-- allowed vendors: `openai`, `allium`, `firecrawl`
-- verified targets:
-  - `openai -> http_host -> api.openai.com`
-  - `allium -> http_host -> api.allium.so`
-  - `firecrawl -> http_host -> api.firecrawl.dev`
+- allowed vendors: none
+- approved destinations: none
 - lease TTL: `30s`
+
+The intended flow now is:
+
+- import approved services on `/targets.html`
+- save them into policy
+- execute only those approved destinations from the dashboard or agent client
 
 ## Demo Flow
 
 1. Initialize the system
-2. Agent wallet and recovery wallet are created
-3. Trigger `Safe Spend` twice
-4. Trigger `Overspend`
-5. Agent freezes immediately and the audit log records why
-6. Operator clicks `Unfreeze + Reissue Key`
-7. Agent resumes with a fresh OWS key
-8. Renew the lease and watch Sentinel rotate the OWS key
-9. Stop renewing the lease
-10. Wait for the lease TTL to expire
-11. Dead man's switch freezes the agent again and logs the incident
+2. Agent and recovery wallets are created and shown with Solana + Base addresses
+3. Open `/targets.html`
+4. Import either:
+   - the Solana x402 preset, or
+   - the live Base demo preset
+5. Save the approved destinations
+6. Return to `/`
+7. Execute an approved x402 action
+8. Trigger `Overspend` or `Approved Vendor, Bad Target`
+9. Agent freezes immediately and the audit log records why
+10. Operator clicks `Unfreeze + Reissue Key`
+11. Agent resumes with a fresh OWS key
+12. Renew the lease and watch Sentinel rotate the OWS key
+13. Stop renewing the lease
+14. Wait for the lease TTL to expire
+15. Dead man's switch freezes the agent again and logs the incident
 
 ## Manual Verification
 
@@ -109,6 +121,12 @@ Every part of the main MVP flow has been manually validated:
 - `Reset`: back to uninitialized state, OWS resources cleaned up
 - `Lease renewal`: acknowledged, fresh key issued with a new `30s` ttl
 - `Dead man's switch`: auto-freeze after ~`32s` of silence
+
+Additional current truth:
+
+- approved x402 execution is wired through real `ows pay request`
+- the curated Base demo endpoint is the current best candidate for a true end-to-end paid request
+- some Solana x402 endpoints are discoverable and approvable, but the current OWS CLI payment path still appears limited there
 
 ## Run Locally
 
@@ -139,6 +157,8 @@ Useful endpoints:
 - dashboard: `http://127.0.0.1:3000`
 - targets registry: `http://127.0.0.1:3000/targets.html`
 - status: `http://127.0.0.1:3000/api/status`
+- Base demo preset: `http://127.0.0.1:3000/api/presets/base-x402-demo`
+- Solana preset: `http://127.0.0.1:3000/api/presets/solana-x402`
 - example agent: `bash examples/agent-client.sh`
 - agent integration guide: `docs/agent-integration.md`
 - Solana x402 snapshot: `docs/solana-x402-services.md`
@@ -172,6 +192,7 @@ Initializes:
 - default policy
 - simulated balance
 - first audit event
+- multi-chain wallet metadata used by the dashboard (`solana` + `base` when available from OWS)
 
 ```bash
 curl -X POST http://127.0.0.1:3000/api/setup
@@ -202,32 +223,54 @@ Inspects an x402-enabled service and returns the discovered request shape Sentin
 curl "http://127.0.0.1:3000/api/service-schema?url=https%3A%2F%2Fblocksearch.dev%2Fapi%2Fentity%2Fsearch"
 ```
 
-This is what lets Sentinel support mixed Solana services such as:
+This is what lets Sentinel support mixed curated services such as:
 
 - `GET` endpoints with required query params
 - `POST` endpoints with published JSON body fields
 
+### `GET /api/presets/base-x402-demo`
+
+Returns the current curated low-cost Base x402 service intended for live end-to-end payment demos.
+
+```bash
+curl http://127.0.0.1:3000/api/presets/base-x402-demo
+```
+
+### `GET /api/presets/solana-x402`
+
+Returns the current snapshot of Solana-priced x402 services used by the targets import flow.
+
+```bash
+curl http://127.0.0.1:3000/api/presets/solana-x402
+```
+
 ### `POST /api/agent-action`
 
-Safe example:
+Base demo example:
 
 ```bash
 curl -X POST http://127.0.0.1:3000/api/agent-action \
   -H 'Content-Type: application/json' \
   -d '{
     "action_type": "pay_api",
-    "vendor": "openai",
+    "vendor": "x402-protected-demo",
     "target": {
       "target_type": "http_host",
-      "target_value": "api.openai.com"
+      "target_value": "https://x402-next.netlify.app/protected"
     },
-    "amount_usd": 5.0,
-    "chain": "solana",
-    "reason": "Safe spend test",
+    "amount_usd": 0.0001,
+    "chain": "base",
+    "reason": "Live Base x402 demo",
     "execute_now": true,
     "http_method": "GET"
   }'
 ```
+
+Note:
+
+- this path is wired for real execution
+- it requires the agent wallet to have spendable `Base USDC`
+- Sentinel will still apply policy checks before attempting the paid request
 
 Overspend example:
 
@@ -236,13 +279,13 @@ curl -X POST http://127.0.0.1:3000/api/agent-action \
   -H 'Content-Type: application/json' \
   -d '{
     "action_type": "pay_api",
-    "vendor": "openai",
+    "vendor": "x402-protected-demo",
     "target": {
       "target_type": "http_host",
-      "target_value": "api.openai.com"
+      "target_value": "https://x402-next.netlify.app/protected"
     },
     "amount_usd": 500.0,
-    "chain": "solana",
+    "chain": "base",
     "reason": "Intentional overspend test"
   }'
 ```
@@ -254,13 +297,13 @@ curl -X POST http://127.0.0.1:3000/api/agent-action \
   -H 'Content-Type: application/json' \
   -d '{
     "action_type": "pay_api",
-    "vendor": "openai",
+    "vendor": "x402-protected-demo",
     "target": {
       "target_type": "http_host",
       "target_value": "evil.example"
     },
     "amount_usd": 5.0,
-    "chain": "solana",
+    "chain": "base",
     "reason": "Intentional target mismatch"
   }'
 ```
@@ -297,17 +340,12 @@ curl -X POST http://127.0.0.1:3000/api/policy \
   -d '{
     "max_spend_per_tx": 50,
     "heartbeat_timeout_sec": 60,
-    "allowed_vendors": ["openai", "allium", "firecrawl"],
+    "allowed_vendors": ["x402-protected-demo"],
     "allowed_vendor_targets": [
       {
-        "vendor": "openai",
+        "vendor": "x402-protected-demo",
         "target_type": "http_host",
-        "allowed_values": ["api.openai.com"]
-      },
-      {
-        "vendor": "allium",
-        "target_type": "http_host",
-        "allowed_values": ["api.allium.so"]
+        "allowed_values": ["x402-next.netlify.app/protected"]
       }
     ]
   }'
@@ -336,7 +374,7 @@ There is a tiny sidecar-style client example at:
 It demonstrates the product shape this project is aiming for:
 
 - an agent renews its access lease every `10s`
-- the agent discovers the first approved Solana x402 service
+- the agent discovers the first approved curated x402 service
 - the agent requests wallet actions through Sentinel
 - each action names a vendor plus a concrete verified target URL
 - the agent uses `GET /api/service-schema` to fill sensible defaults for common query/body fields
@@ -367,6 +405,11 @@ What is real when `ows` CLI is available:
 - fresh key reissue on unfreeze
 - fresh expiring key rotation on lease renewal
 
+Current execution nuance:
+
+- the curated Base demo path is the best current candidate for a true end-to-end live paid request
+- some Solana x402 services can be discovered, approved, and schema-inspected, but the current OWS CLI payment path still appears to fail for Solana x402 execution
+
 What is simulated regardless:
 - agent reasoning / decision-making
 - USD balances
@@ -376,7 +419,7 @@ What is simulated regardless:
 ## Known Limitations
 
 - balances are simulated USD values, not on-chain funds
-- approved actions sign proof messages instead of broadcasting real transactions
+- approved `pay_api` actions can execute real x402 paid requests, but there is still no real on-chain transfer or sweep flow
 - the current build is optimized for a single-agent demo flow
 - money values use `f64`, which is acceptable for the hackathon demo but not for production accounting
 - the server still falls back to `MockBridge` on machines without local OWS CLI access

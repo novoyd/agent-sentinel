@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 // --- Agent Action Request (what the agent wants to do) ---
 
@@ -56,24 +57,24 @@ pub struct VendorTargetRule {
     pub allowed_values: Vec<String>,
 }
 
-fn default_vendor_target_rules() -> Vec<VendorTargetRule> {
-    vec![
-        VendorTargetRule {
-            vendor: "openai".to_string(),
-            target_type: TargetType::HttpHost,
-            allowed_values: vec!["api.openai.com".to_string()],
-        },
-        VendorTargetRule {
-            vendor: "allium".to_string(),
-            target_type: TargetType::HttpHost,
-            allowed_values: vec!["api.allium.so".to_string()],
-        },
-        VendorTargetRule {
-            vendor: "firecrawl".to_string(),
-            target_type: TargetType::HttpHost,
-            allowed_values: vec!["api.firecrawl.dev".to_string()],
-        },
-    ]
+pub fn default_vendor_target_rules() -> Vec<VendorTargetRule> {
+    Vec::new()
+}
+
+const LEGACY_STARTER_TARGETS: [(&str, &str); 3] = [
+    ("openai", "api.openai.com"),
+    ("allium", "api.allium.so"),
+    ("firecrawl", "api.firecrawl.dev"),
+];
+
+fn is_legacy_starter_rule(rule: &VendorTargetRule) -> bool {
+    if rule.target_type != TargetType::HttpHost || rule.allowed_values.len() != 1 {
+        return false;
+    }
+
+    LEGACY_STARTER_TARGETS.iter().any(|(vendor, destination)| {
+        rule.vendor == *vendor && rule.allowed_values[0] == *destination
+    })
 }
 
 // --- Policy ---
@@ -91,15 +92,38 @@ impl Default for Policy {
     fn default() -> Self {
         Self {
             max_spend_per_tx: 25.0,
-            allowed_vendors: vec![
-                "openai".to_string(),
-                "allium".to_string(),
-                "firecrawl".to_string(),
-            ],
+            allowed_vendors: Vec::new(),
             allowed_vendor_targets: default_vendor_target_rules(),
             heartbeat_timeout_sec: 30,
         }
     }
+}
+
+pub fn strip_legacy_starter_policy(policy: &mut Policy) -> bool {
+    let has_non_legacy_targets = policy
+        .allowed_vendor_targets
+        .iter()
+        .any(|rule| !is_legacy_starter_rule(rule));
+
+    if !has_non_legacy_targets {
+        return false;
+    }
+
+    let original_vendor_count = policy.allowed_vendors.len();
+    let original_target_count = policy.allowed_vendor_targets.len();
+
+    policy.allowed_vendors.retain(|vendor| {
+        !LEGACY_STARTER_TARGETS
+            .iter()
+            .any(|(legacy_vendor, _)| vendor == legacy_vendor)
+    });
+
+    policy
+        .allowed_vendor_targets
+        .retain(|rule| !is_legacy_starter_rule(rule));
+
+    original_vendor_count != policy.allowed_vendors.len()
+        || original_target_count != policy.allowed_vendor_targets.len()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -151,6 +175,25 @@ pub struct WalletInfo {
     pub name: String,
     pub address: String,
     pub chain: String,
+    #[serde(default)]
+    pub addresses_by_chain: BTreeMap<String, String>,
+}
+
+impl WalletInfo {
+    pub fn address_for(&self, chain: &str) -> Option<&str> {
+        self.addresses_by_chain
+            .get(chain)
+            .map(String::as_str)
+            .or_else(|| (self.chain == chain && !self.address.is_empty()).then_some(self.address.as_str()))
+    }
+
+    pub fn ensure_primary_address_entry(&mut self) {
+        if !self.address.is_empty() && !self.chain.is_empty() {
+            self.addresses_by_chain
+                .entry(self.chain.clone())
+                .or_insert_with(|| self.address.clone());
+        }
+    }
 }
 
 // --- Audit Events ---

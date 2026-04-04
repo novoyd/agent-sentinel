@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Agent Sentinel</title>
-    <link rel="stylesheet" href="/styles.css?v=20260404-1135" />
+    <link rel="stylesheet" href="/styles.css?v=20260404-1300" />
   </head>
   <body>
     <main class="app">
@@ -59,8 +59,10 @@
         <article class="card">
           <h2>OWS Resources</h2>
           <dl class="meta mono">
-            <div><dt>Agent Wallet</dt><dd id="ows-wallet">-</dd></div>
-            <div><dt>Recovery Wallet</dt><dd id="ows-recovery">-</dd></div>
+            <div><dt>Agent Solana</dt><dd id="ows-agent-solana">-</dd></div>
+            <div><dt>Agent Base</dt><dd id="ows-agent-base">-</dd></div>
+            <div><dt>Recovery Solana</dt><dd id="ows-recovery-solana">-</dd></div>
+            <div><dt>Recovery Base</dt><dd id="ows-recovery-base">-</dd></div>
             <div><dt>Policy ID</dt><dd id="ows-policy">-</dd></div>
             <div><dt>API Key</dt><dd id="ows-key">-</dd></div>
             <div><dt>Lease Expires</dt><dd id="ows-lease-expiry">-</dd></div>
@@ -78,13 +80,13 @@
 
         <!-- Actions Panel -->
         <article class="card">
-          <h2>Approved Solana x402 Actions</h2>
+          <h2>Approved x402 Actions</h2>
           <p class="card-sub">
-            Run real preset-backed actions from the destinations currently approved in policy.
+            Run real preset-backed actions from the destinations currently approved in policy. The Base demo service is the current turnkey live payment path.
           </p>
           <div id="preset-actions" class="preset-stack">
             <p id="preset-actions-empty" class="card-sub preset-empty">
-              Import the Solana x402 preset on the targets page to unlock real approved actions here.
+              Import the Solana preset or the live Base demo on the targets page to unlock approved x402 actions here.
             </p>
           </div>
           <h3>Incident Tests</h3>
@@ -131,7 +133,7 @@
             </div>
             <label class="config-vendors">
               <span>Allowed Vendors</span>
-              <textarea id="config-vendors" rows="3" placeholder="openai, allium, firecrawl"></textarea>
+              <textarea id="config-vendors" rows="3" placeholder="service-a, service-b"></textarea>
               <small>Comma-separated vendor identities used by the operator policy.</small>
             </label>
             <div class="config-vendors config-note-card">
@@ -158,6 +160,38 @@
       </section>
     </main>
 
-    <script src="/app.js?v=20260404-1135"></script>
+    <div id="execution-modal" class="modal-overlay hidden">
+      <div class="modal-panel">
+        <div class="modal-head">
+          <div>
+            <p class="eyebrow">SERVICE EXECUTION</p>
+            <h2 id="execution-title">Execute Service</h2>
+            <p id="execution-subtitle" class="card-sub">Fill the request fields and run the approved action.</p>
+          </div>
+          <button id="execution-close-btn" class="ghost modal-close" type="button">Close</button>
+        </div>
+
+        <dl class="meta modal-meta">
+          <div><dt>Vendor</dt><dd id="execution-vendor">-</dd></div>
+          <div><dt>Method</dt><dd id="execution-method">-</dd></div>
+          <div><dt>Price</dt><dd id="execution-price">-</dd></div>
+          <div><dt>Endpoint</dt><dd id="execution-endpoint">-</dd></div>
+        </dl>
+
+        <form id="execution-form" class="execution-form">
+          <div id="execution-empty" class="preset-empty hidden">
+            This service does not publish any extra input fields. You can execute it directly.
+          </div>
+          <div id="execution-fields" class="execution-fields"></div>
+          <p id="execution-error" class="config-status"></p>
+          <div class="execution-actions">
+            <button id="execution-cancel-btn" class="ghost" type="button">Cancel</button>
+            <button id="execution-submit-btn" type="submit">Execute Service</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <script src="/app.js?v=20260404-1300"></script>
   </body>
 </html>

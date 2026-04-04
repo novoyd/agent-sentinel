@@ -287,6 +287,20 @@ fn embedded_service_schema(url: &str) -> Option<Value> {
             "used_probe_method": "EMBEDDED",
             "probe_status": 402
         })),
+        "https://x402-next.netlify.app/protected" => Some(serde_json::json!({
+            "resource": normalized,
+            "description": "Access to protected content",
+            "network": "base",
+            "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+            "max_amount_required": "100",
+            "input": {
+                "type": "http",
+                "method": "GET",
+                "discoverable": true
+            },
+            "used_probe_method": "EMBEDDED",
+            "probe_status": 402
+        })),
         _ => None,
     }
 }
@@ -387,6 +401,12 @@ fn discover_service_schema(url: &str) -> Result<Value, String> {
 pub async fn solana_x402_preset() -> Json<Value> {
     let payload: Value = serde_json::from_str(include_str!("../data/solana-x402-services.json"))
         .expect("embedded Solana x402 preset JSON must be valid");
+    Json(payload)
+}
+
+pub async fn base_x402_demo_preset() -> Json<Value> {
+    let payload: Value = serde_json::from_str(include_str!("../data/base-x402-demo-services.json"))
+        .expect("embedded Base x402 demo JSON must be valid");
     Json(payload)
 }
 

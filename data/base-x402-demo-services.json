@@ -1,0 +1,20 @@
+{
+  "generated_at_utc": "2026-04-04T12:42:00Z",
+  "source": "Curated live x402 demo service confirmed via direct 402 probe",
+  "network": "base",
+  "asset": {
+    "symbol": "USDC",
+    "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+  },
+  "services": [
+    {
+      "vendor": "x402-protected-demo",
+      "display_name": "Protected Content Demo",
+      "target_value": "https://x402-next.netlify.app/protected",
+      "price_usdc": 0.0001,
+      "network": "base",
+      "turnkey_demo": true,
+      "notes": "Minimal-input live x402 flow. Requires Base USDC in the agent wallet."
+    }
+  ]
+}
