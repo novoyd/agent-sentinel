@@ -89,7 +89,7 @@ pub fn evaluate_action(state: &SentinelState, request: &AgentActionRequest) -> P
     }
 }
 
-/// Check if the heartbeat has timed out based on the policy timeout.
+/// Check if the agent's access lease has expired because no heartbeat renewed it.
 /// Returns Some(reason) if timed out, None if still alive.
 pub fn check_heartbeat_timeout(state: &SentinelState) -> Option<String> {
     if state.status != AgentStatus::Active {
@@ -107,7 +107,7 @@ pub fn check_heartbeat_timeout(state: &SentinelState) -> Option<String> {
 
     if elapsed >= state.policy.heartbeat_timeout_sec as i64 {
         Some(format!(
-            "Dead man's switch: no heartbeat for {}s (timeout: {}s).",
+            "Dead man's switch: access lease expired after {}s without renewal (ttl: {}s).",
             elapsed, state.policy.heartbeat_timeout_sec
         ))
     } else {

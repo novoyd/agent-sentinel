@@ -70,6 +70,14 @@ pub enum AgentStatus {
     Frozen,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum BridgeMode {
+    Unknown,
+    Cli,
+    Mock,
+}
+
 // --- Wallet Info (mock-friendly) ---
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +97,8 @@ pub enum EventType {
     ActionAllowed,
     ActionDenied,
     AgentFrozen,
+    AgentUnfrozen,
+    KeyReissued,
     ResetCompleted,
     RecoverySwept,
 }
@@ -119,6 +129,7 @@ pub struct AuditEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SentinelState {
     pub status: AgentStatus,
+    pub bridge_mode: BridgeMode,
     pub agent_wallet: Option<WalletInfo>,
     pub recovery_wallet: Option<WalletInfo>,
     pub policy: Policy,
@@ -127,12 +138,19 @@ pub struct SentinelState {
     pub last_heartbeat: Option<DateTime<Utc>>,
     pub freeze_reason: Option<String>,
     pub events: Vec<AuditEvent>,
+    /// OWS API key ID - stored so we can revoke it on freeze
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ows_key_id: Option<String>,
+    /// OWS policy ID - stored so we can clean up on reset
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ows_policy_id: Option<String>,
 }
 
 impl Default for SentinelState {
     fn default() -> Self {
         Self {
             status: AgentStatus::Uninitialized,
+            bridge_mode: BridgeMode::Unknown,
             agent_wallet: None,
             recovery_wallet: None,
             policy: Policy::default(),
@@ -141,6 +159,8 @@ impl Default for SentinelState {
             last_heartbeat: None,
             freeze_reason: None,
             events: Vec::new(),
+            ows_key_id: None,
+            ows_policy_id: None,
         }
     }
 }
@@ -171,6 +191,8 @@ pub struct HeartbeatResponse {
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_deadline_sec: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lease_ttl_sec: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -181,8 +203,16 @@ pub struct ResetResponse {
 }
 
 #[derive(Debug, Serialize)]
+pub struct UnfreezeResponse {
+    pub status: AgentStatus,
+    pub new_key_id: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
 pub struct StatusResponse {
     pub status: AgentStatus,
+    pub bridge_mode: BridgeMode,
     pub agent_wallet: Option<WalletInfo>,
     pub recovery_wallet: Option<WalletInfo>,
     pub policy: Policy,
@@ -190,6 +220,11 @@ pub struct StatusResponse {
     pub total_spent_usd: f64,
     pub last_heartbeat: Option<DateTime<Utc>>,
     pub heartbeat_seconds_remaining: Option<i64>,
+    pub lease_seconds_remaining: Option<i64>,
     pub freeze_reason: Option<String>,
     pub events: Vec<AuditEvent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ows_key_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ows_policy_id: Option<String>,
 }

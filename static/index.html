@@ -10,11 +10,9 @@
     <main class="app">
       <header class="hero">
         <div>
-          <p class="eyebrow">OWS HACKATHON MVP</p>
+          <p class="eyebrow">OWS RUNTIME SIDECAR</p>
           <h1>Agent Sentinel</h1>
-          <p class="sub">
-            Policy-gated wallet safety for AI agents.
-          </p>
+          <p class="sub">Runtime containment for OWS-powered agent wallets.</p>
         </div>
         <div class="actions">
           <button id="setup-btn">Initialize</button>
@@ -22,32 +20,80 @@
         </div>
       </header>
 
+      <!-- Incident banner - hidden by default -->
+      <div id="incident-banner" class="incident-banner hidden">
+        <span class="incident-icon">!</span>
+        <div class="incident-text">
+          <strong>INCIDENT - Agent access revoked</strong>
+          <p id="incident-reason">-</p>
+        </div>
+        <button id="unfreeze-btn" class="incident-action">Unfreeze + Reissue Key</button>
+      </div>
+
       <section class="grid">
+        <!-- Status Panel -->
         <article class="card">
-          <h2>Status</h2>
+          <h2>Agent Status</h2>
+          <div id="status-badge" class="status-badge status-uninitialized">
+            <span class="status-dot"></span>
+            <span id="status-text">UNINITIALIZED</span>
+          </div>
           <dl class="meta">
-            <div><dt>State</dt><dd id="status">uninitialized</dd></div>
             <div><dt>Balance</dt><dd id="balance">$0.00</dd></div>
             <div><dt>Spent</dt><dd id="spent">$0.00</dd></div>
-            <div><dt>Heartbeat</dt><dd id="heartbeat">-</dd></div>
           </dl>
-          <p id="freeze-reason" class="note">No freeze reason.</p>
-        </article>
 
-        <article class="card">
-          <h2>Simulator</h2>
-          <div class="stack">
-            <button data-action="safe">Safe Spend</button>
-            <button data-action="overspend">Overspend</button>
-            <button data-action="vendor">Unknown Vendor</button>
-            <button id="heartbeat-btn" class="ghost">Send Heartbeat</button>
+          <h3>Access Lease</h3>
+          <div class="heartbeat-row">
+            <span id="heartbeat-dot" class="hb-dot"></span>
+            <span id="heartbeat-countdown">inactive</span>
+          </div>
+          <div class="hb-bar-wrap">
+            <div id="hb-bar" class="hb-bar" style="width:0%"></div>
           </div>
         </article>
 
+        <!-- OWS Metadata Panel -->
         <article class="card">
-          <h2>Audit Log</h2>
-          <pre id="events" class="events">No events yet.</pre>
+          <h2>OWS Resources</h2>
+          <dl class="meta mono">
+            <div><dt>Agent Wallet</dt><dd id="ows-wallet">-</dd></div>
+            <div><dt>Recovery Wallet</dt><dd id="ows-recovery">-</dd></div>
+            <div><dt>Policy ID</dt><dd id="ows-policy">-</dd></div>
+            <div><dt>API Key</dt><dd id="ows-key">-</dd></div>
+            <div><dt>Bridge</dt><dd id="ows-bridge">-</dd></div>
+          </dl>
+
+          <h3>Policy Rules</h3>
+          <dl class="meta">
+            <div><dt>Max/tx</dt><dd id="policy-max">-</dd></div>
+            <div><dt>Vendors</dt><dd id="policy-vendors">-</dd></div>
+            <div><dt>Lease TTL</dt><dd id="policy-hb">-</dd></div>
+          </dl>
         </article>
+
+        <!-- Simulator Panel -->
+        <article class="card">
+          <h2>Agent Simulator</h2>
+          <p class="card-sub">Simulate agent actions or use the example client.</p>
+          <div class="stack">
+            <button data-action="safe" class="btn-allow">Safe Spend ($5)</button>
+            <button data-action="overspend" class="btn-deny">Overspend ($500)</button>
+            <button data-action="vendor" class="btn-deny">Unknown Vendor</button>
+            <button id="heartbeat-btn" class="ghost">Renew Lease</button>
+          </div>
+          <p class="card-sub" style="margin-top:12px">
+            <code>bash examples/agent-client.sh</code>
+          </p>
+        </article>
+      </section>
+
+      <!-- Audit Timeline -->
+      <section class="timeline-section">
+        <h2>Audit Timeline</h2>
+        <div id="timeline" class="timeline">
+          <p class="timeline-empty">No events yet. Click Initialize to start.</p>
+        </div>
       </section>
     </main>
 
