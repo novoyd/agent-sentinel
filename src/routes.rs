@@ -1,7 +1,11 @@
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{
+    extract::{Query, State},
+    http::StatusCode,
+    Json,
+};
 use chrono::Utc;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::{collections::HashSet, process::Command};
 
 use crate::audit::log_event;
 use crate::ows::{CliBridge, MockBridge, OwsBridge};
@@ -57,6 +61,39 @@ fn persist_state_snapshot(state: &SentinelState) {
     if let Err(error) = storage::save_state(state) {
         eprintln!("[sentinel] Failed to persist state: {}", error);
     }
+}
+
+fn ensure_https_url(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{}", trimmed)
+    }
+}
+
+fn summarize_output(output: &str) -> String {
+    let compact = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(3)
+        .collect::<Vec<_>>()
+        .join(" | ");
+
+    if compact.len() > 220 {
+        format!("{}...", &compact[..220])
+    } else if compact.is_empty() {
+        "No output returned.".to_string()
+    } else {
+        compact
+    }
+}
+
+fn should_execute_request(request: &AgentActionRequest) -> bool {
+    request.execute_now
+        && request.action_type == ActionType::PayApi
+        && request.target.target_type == TargetType::HttpHost
 }
 
 fn lease_seconds_remaining(state: &SentinelState) -> Option<i64> {
@@ -133,12 +170,235 @@ fn validate_unique_target_rules(rules: &[VendorTargetRule]) -> Result<(), String
     Ok(())
 }
 
+fn embedded_service_schema(url: &str) -> Option<Value> {
+    let normalized = ensure_https_url(url);
+    match normalized.as_str() {
+        "https://blocksearch.dev/api/entity/search" => Some(serde_json::json!({
+            "resource": normalized,
+            "description": "Search for entities which can then be used in other queries.",
+            "network": "solana",
+            "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "max_amount_required": "10000",
+            "input": {
+                "type": "http",
+                "method": "GET",
+                "discoverable": true,
+                "queryParams": {
+                    "query": {
+                        "type": "string",
+                        "description": "The query to search for.",
+                        "required": true
+                    }
+                }
+            },
+            "used_probe_method": "EMBEDDED",
+            "probe_status": 402
+        })),
+        "https://blocksearch.dev/api/transfers" => Some(serde_json::json!({
+            "resource": normalized,
+            "description": "Get transfers for an address or entity with configurable filters.",
+            "network": "solana",
+            "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "max_amount_required": "10000",
+            "input": {
+                "type": "http",
+                "method": "GET",
+                "discoverable": true,
+                "queryParams": {
+                    "base": { "type": "string", "description": "Entity or address to inspect." },
+                    "limit": { "type": "string", "description": "Maximum number of results to return." }
+                }
+            },
+            "used_probe_method": "EMBEDDED",
+            "probe_status": 402
+        })),
+        "https://blocksearch.dev/api/insights/list" => Some(serde_json::json!({
+            "resource": normalized,
+            "description": "Get list of insights about entities, chains, tokens, and more with configurable filters.",
+            "network": "solana",
+            "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "max_amount_required": "10000",
+            "input": {
+                "type": "http",
+                "method": "GET",
+                "discoverable": true,
+                "queryParams": {
+                    "searchQuery": { "type": "string", "description": "Search query to filter insights" }
+                }
+            },
+            "used_probe_method": "EMBEDDED",
+            "probe_status": 402
+        })),
+        "https://blocksearch.dev/api/insights/trending" => Some(serde_json::json!({
+            "resource": normalized,
+            "description": "Get trending insights in the blockchain space.",
+            "network": "solana",
+            "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "max_amount_required": "10000",
+            "input": {
+                "type": "http",
+                "method": "GET",
+                "discoverable": true
+            },
+            "used_probe_method": "EMBEDDED",
+            "probe_status": 402
+        })),
+        "https://emc2ai.io/x402/einstein/report" => Some(serde_json::json!({
+            "resource": normalized,
+            "description": "Access to /x402/einstein/report",
+            "network": "solana",
+            "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "max_amount_required": "500000",
+            "input": {
+                "type": "http",
+                "method": "POST",
+                "bodyType": "json",
+                "bodyFields": {
+                    "prompt": {
+                        "type": "string",
+                        "required": true,
+                        "description": "The prompt or question to send to Einstein AI agent"
+                    },
+                    "roomId": {
+                        "type": "string",
+                        "description": "Optional room ID for conversation context"
+                    },
+                    "userId": {
+                        "type": "string",
+                        "description": "Optional user ID for tracking"
+                    }
+                },
+                "discoverable": true
+            },
+            "used_probe_method": "EMBEDDED",
+            "probe_status": 402
+        })),
+        "https://dev-api2.xhashtag.io/api/v1/proxy/0ccb65df-d937-423c-946b-6967bf94a2f7/twitter-reach" => Some(serde_json::json!({
+            "resource": normalized,
+            "description": "Trend Cabal - X Swarm View Blast",
+            "network": "solana",
+            "asset": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+            "max_amount_required": "1000",
+            "input": {
+                "type": "http",
+                "method": "POST",
+                "discoverable": true
+            },
+            "used_probe_method": "EMBEDDED",
+            "probe_status": 402
+        })),
+        _ => None,
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct ServiceSchemaQuery {
+    url: String,
+}
+
+fn probe_service(url: &str, method: &str) -> Result<(u16, String), String> {
+    let output = Command::new("curl")
+        .args([
+            "-sS",
+            "-X",
+            method,
+            "-w",
+            "\n__STATUS__:%{http_code}",
+            url,
+        ])
+        .output()
+        .map_err(|error| format!("Failed to run curl: {}", error))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            "curl command failed".to_string()
+        } else {
+            stderr
+        });
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let (body, status_str) = stdout
+        .rsplit_once("\n__STATUS__:")
+        .ok_or_else(|| "Could not parse curl status output.".to_string())?;
+    let status = status_str
+        .trim()
+        .parse::<u16>()
+        .map_err(|error| format!("Invalid status code from curl probe: {}", error))?;
+
+    Ok((status, body.trim().to_string()))
+}
+
+fn discover_service_schema(url: &str) -> Result<Value, String> {
+    if std::env::var("SENTINEL_FORCE_MOCK")
+        .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+    {
+        if let Some(schema) = embedded_service_schema(url) {
+            return Ok(schema);
+        }
+    }
+
+    let (get_status, get_body) = probe_service(url, "GET")?;
+    let (status, body, used_method) = if get_status == StatusCode::METHOD_NOT_ALLOWED.as_u16()
+        && get_body.to_ascii_lowercase().contains("use post")
+    {
+        let (post_status, post_body) = probe_service(url, "POST")?;
+        (post_status, post_body, "POST")
+    } else {
+        (get_status, get_body, "GET")
+    };
+
+    let payload: Value = serde_json::from_str(&body)
+        .map_err(|error| format!("Failed to parse service probe JSON: {}", error))?;
+
+    let accepts = payload
+        .get("accepts")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Service probe did not return x402 accepts metadata.".to_string())?;
+
+    let accept = accepts
+        .iter()
+        .find(|entry| entry.get("network").and_then(Value::as_str) == Some("solana"))
+        .or_else(|| accepts.first())
+        .ok_or_else(|| "Service probe returned no supported payment options.".to_string())?;
+
+    let input = accept
+        .get("outputSchema")
+        .and_then(|schema| schema.get("input"))
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({ "type": "http", "method": used_method }));
+
+    Ok(serde_json::json!({
+        "resource": accept.get("resource").cloned().unwrap_or_else(|| Value::String(url.to_string())),
+        "description": accept.get("description").cloned().unwrap_or(Value::Null),
+        "network": accept.get("network").cloned().unwrap_or(Value::Null),
+        "asset": accept.get("asset").cloned().unwrap_or(Value::Null),
+        "max_amount_required": accept.get("maxAmountRequired").cloned().unwrap_or(Value::Null),
+        "input": input,
+        "used_probe_method": used_method,
+        "probe_status": status
+    }))
+}
+
 // --- GET /api/presets/solana-x402 ---
 
 pub async fn solana_x402_preset() -> Json<Value> {
     let payload: Value = serde_json::from_str(include_str!("../data/solana-x402-services.json"))
         .expect("embedded Solana x402 preset JSON must be valid");
     Json(payload)
+}
+
+// --- GET /api/service-schema ---
+
+pub async fn service_schema(
+    Query(query): Query<ServiceSchemaQuery>,
+) -> Result<Json<Value>, (StatusCode, String)> {
+    let url = ensure_https_url(&query.url);
+    let schema = discover_service_schema(&url)
+        .map_err(|error| (StatusCode::BAD_GATEWAY, format!("Failed to inspect service: {}", error)))?;
+    Ok(Json(schema))
 }
 
 /// Freeze the agent and revoke its OWS API key if one exists.
@@ -312,31 +572,115 @@ pub async fn agent_action(
     let mut s = state.write().await;
 
     let result = evaluate_action(&s, &request);
+    let mut execution = None;
 
     match result.decision {
         PolicyDecision::Allowed => {
-            s.simulated_balance_usd -= request.amount_usd;
-            s.total_spent_usd += request.amount_usd;
-
-            // Sign a proof that this action was approved
             let (bridge, bridge_mode) = make_bridge();
             s.bridge_mode = bridge_mode;
-            if let Some(wallet) = &s.agent_wallet {
-                let proof_msg = format!("approved:{}:{}:{}", request.vendor, request.amount_usd, request.chain);
-                match bridge.sign_message(&wallet.name, &wallet.chain, &proof_msg) {
-                    Ok(sig) => println!("[sentinel] Action signed: {}...", &sig[..16.min(sig.len())]),
-                    Err(e) => println!("[sentinel] Action signing failed (non-fatal): {}", e),
-                }
-            }
 
-            log_event(
-                &mut s,
-                EventType::ActionAllowed,
-                EventSeverity::Info,
-                &result.reason,
-                Some(request),
-                Some(PolicyDecision::Allowed),
-            );
+            if should_execute_request(&request) {
+                if let Some((wallet_name, wallet_chain)) = s
+                    .agent_wallet
+                    .as_ref()
+                    .map(|wallet| (wallet.name.clone(), wallet.chain.clone()))
+                {
+                    let method = request.http_method.trim().to_ascii_uppercase();
+                    let method = if method.is_empty() { "GET".to_string() } else { method };
+                    let url = ensure_https_url(&request.target.target_value);
+                    println!("[sentinel] Executing x402 request: {} {}", method, url);
+
+                    match bridge.pay_request(&wallet_name, &url, &method, request.http_body.as_deref()) {
+                        Ok(output) => {
+                            s.simulated_balance_usd -= request.amount_usd;
+                            s.total_spent_usd += request.amount_usd;
+
+                            let proof_msg = format!(
+                                "executed:{}:{}:{}:{}",
+                                request.vendor, request.amount_usd, request.chain, url
+                            );
+                            match bridge.sign_message(&wallet_name, &wallet_chain, &proof_msg) {
+                                Ok(sig) => println!("[sentinel] Action signed: {}...", &sig[..16.min(sig.len())]),
+                                Err(e) => println!("[sentinel] Action signing failed (non-fatal): {}", e),
+                            }
+
+                            let summary = summarize_output(&output);
+                            println!("[sentinel] x402 execution succeeded: {}", summary);
+                            execution = Some(ActionExecution {
+                                attempted: true,
+                                succeeded: true,
+                                method: method.clone(),
+                                url: url.clone(),
+                                summary: summary.clone(),
+                            });
+
+                            log_event(
+                                &mut s,
+                                EventType::ActionExecuted,
+                                EventSeverity::Info,
+                                &format!(
+                                    "Action approved and executed via OWS x402: {} {} ({})",
+                                    method, url, summary
+                                ),
+                                Some(request.clone()),
+                                Some(PolicyDecision::Allowed),
+                            );
+                        }
+                        Err(error) => {
+                            let summary = summarize_output(&error);
+                            println!("[sentinel] x402 execution failed: {}", summary);
+                            execution = Some(ActionExecution {
+                                attempted: true,
+                                succeeded: false,
+                                method: method.clone(),
+                                url: url.clone(),
+                                summary: summary.clone(),
+                            });
+
+                            log_event(
+                                &mut s,
+                                EventType::ActionExecutionFailed,
+                                EventSeverity::Warning,
+                                &format!(
+                                    "Action passed policy but downstream x402 execution failed for {} {} ({})",
+                                    method, url, summary
+                                ),
+                                Some(request.clone()),
+                                Some(PolicyDecision::Allowed),
+                            );
+                        }
+                    }
+                } else {
+                    log_event(
+                        &mut s,
+                        EventType::ActionExecutionFailed,
+                        EventSeverity::Warning,
+                        "Action passed policy but no agent wallet was available for execution.",
+                        Some(request.clone()),
+                        Some(PolicyDecision::Allowed),
+                    );
+                }
+            } else {
+                s.simulated_balance_usd -= request.amount_usd;
+                s.total_spent_usd += request.amount_usd;
+
+                if let Some(wallet) = &s.agent_wallet {
+                    let proof_msg = format!("approved:{}:{}:{}", request.vendor, request.amount_usd, request.chain);
+                    match bridge.sign_message(&wallet.name, &wallet.chain, &proof_msg) {
+                        Ok(sig) => println!("[sentinel] Action signed: {}...", &sig[..16.min(sig.len())]),
+                        Err(e) => println!("[sentinel] Action signing failed (non-fatal): {}", e),
+                    }
+                }
+
+                log_event(
+                    &mut s,
+                    EventType::ActionAllowed,
+                    EventSeverity::Info,
+                    &result.reason,
+                    Some(request.clone()),
+                    Some(PolicyDecision::Allowed),
+                );
+            }
         }
         PolicyDecision::Denied => {
             log_event(
@@ -344,7 +688,7 @@ pub async fn agent_action(
                 EventType::ActionDenied,
                 EventSeverity::Warning,
                 &result.reason,
-                Some(request),
+                Some(request.clone()),
                 Some(PolicyDecision::Denied),
             );
         }
@@ -352,18 +696,31 @@ pub async fn agent_action(
             freeze_agent(
                 &mut s,
                 result.reason.clone(),
-                Some(request),
+                Some(request.clone()),
                 Some(PolicyDecision::Frozen),
             );
         }
     }
     persist_state_snapshot(&s);
 
+    let response_reason = match &execution {
+        Some(execution) if execution.succeeded => format!(
+            "{} Downstream execution succeeded: {}",
+            result.reason, execution.summary
+        ),
+        Some(execution) => format!(
+            "{} Downstream execution failed: {}",
+            result.reason, execution.summary
+        ),
+        None => result.reason,
+    };
+
     Json(ActionResponse {
         decision: result.decision,
-        reason: result.reason,
+        reason: response_reason,
         simulated_balance_usd: s.simulated_balance_usd,
         status: s.status.clone(),
+        execution,
     })
 }
 
@@ -674,6 +1031,75 @@ pub async fn unfreeze(State(state): State<AppState>) -> Json<UnfreezeResponse> {
         new_key_id,
         reason: "Agent unfrozen. Fresh API key issued. Access lease reset.".to_string(),
     })
+}
+
+// --- POST /api/recover ---
+
+pub async fn recover(
+    State(state): State<AppState>,
+) -> Result<Json<RecoveryResponse>, (StatusCode, String)> {
+    let mut s = state.write().await;
+
+    if s.status != AgentStatus::Frozen {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Recovery inspection is only available while the agent is frozen.".to_string(),
+        ));
+    }
+
+    let agent_wallet = s
+        .agent_wallet
+        .clone()
+        .ok_or((StatusCode::BAD_REQUEST, "Agent wallet is missing.".to_string()))?;
+
+    let recovery_wallet = s.recovery_wallet.clone();
+
+    let (bridge, bridge_mode) = make_bridge();
+    s.bridge_mode = bridge_mode;
+
+    let balance_output = bridge
+        .fund_balance(&agent_wallet.name, &agent_wallet.chain)
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to inspect recoverable balances: {}", error),
+            )
+        })?;
+
+    let summary = summarize_output(&balance_output);
+    let reason = if balance_output.to_ascii_lowercase().contains("no tokens found") {
+        format!(
+            "Recovery inspection complete. No sweepable assets were found in wallet {}.",
+            agent_wallet.address
+        )
+    } else {
+        format!(
+            "Recovery inspection captured current balances for wallet {}. Manual or chain-specific sweep to {} is still required.",
+            agent_wallet.address,
+            recovery_wallet
+                .as_ref()
+                .map(|wallet| wallet.address.as_str())
+                .unwrap_or("the recovery wallet")
+        )
+    };
+
+    log_event(
+        &mut s,
+        EventType::RecoveryPrepared,
+        EventSeverity::Info,
+        &format!("Recovery inspection prepared: {}", summary),
+        None,
+        None,
+    );
+    persist_state_snapshot(&s);
+
+    Ok(Json(RecoveryResponse {
+        status: s.status.clone(),
+        recovery_wallet,
+        swept: false,
+        balance_snapshot: Some(balance_output),
+        reason,
+    }))
 }
 
 // --- POST /api/reset ---

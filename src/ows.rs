@@ -7,6 +7,14 @@ pub trait OwsBridge: Send + Sync {
     fn create_wallet(&self, name: &str, chain: &str) -> Result<WalletInfo, String>;
     fn delete_wallet(&self, name: &str) -> Result<(), String>;
     fn sign_message(&self, wallet_name: &str, chain: &str, message: &str) -> Result<String, String>;
+    fn pay_request(
+        &self,
+        wallet_name: &str,
+        url: &str,
+        method: &str,
+        body: Option<&str>,
+    ) -> Result<String, String>;
+    fn fund_balance(&self, wallet_name: &str, chain: &str) -> Result<String, String>;
     fn create_policy(&self, policy_id: &str, chain_ids: &[&str]) -> Result<String, String>;
     fn delete_policy(&self, policy_id: &str) -> Result<(), String>;
     fn create_api_key(
@@ -55,6 +63,27 @@ impl OwsBridge for MockBridge {
         Ok(format!(
             "mock_sig_{:x}",
             simple_hash(&format!("{wallet_name}:{chain}:{message}"))
+        ))
+    }
+
+    fn pay_request(
+        &self,
+        wallet_name: &str,
+        url: &str,
+        method: &str,
+        body: Option<&str>,
+    ) -> Result<String, String> {
+        Ok(format!(
+            "mock_x402_payment wallet={wallet_name} method={} url={} body={}",
+            method,
+            url,
+            body.unwrap_or("<empty>")
+        ))
+    }
+
+    fn fund_balance(&self, wallet_name: &str, chain: &str) -> Result<String, String> {
+        Ok(format!(
+            "Mock balance snapshot for wallet={wallet_name} chain={chain}\nSOL: 0.50\nUSDC: 12.00"
         ))
     }
 
@@ -117,6 +146,20 @@ impl CliBridge {
     }
 
     fn run_command(&self, args: &[&str]) -> Result<String, String> {
+        let output = std::process::Command::new(&self.ows_bin)
+            .args(args)
+            .output()
+            .map_err(|e| format!("Failed to run ows: {}", e))?;
+
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            Err(format!("ows command failed: {}", stderr))
+        }
+    }
+
+    fn run_owned_command<S: AsRef<std::ffi::OsStr>>(&self, args: &[S]) -> Result<String, String> {
         let output = std::process::Command::new(&self.ows_bin)
             .args(args)
             .output()
@@ -207,6 +250,36 @@ impl OwsBridge for CliBridge {
             "--chain", chain,
             "--message", message,
         ])
+    }
+
+    fn pay_request(
+        &self,
+        wallet_name: &str,
+        url: &str,
+        method: &str,
+        body: Option<&str>,
+    ) -> Result<String, String> {
+        let mut args = vec![
+            "pay".to_string(),
+            "request".to_string(),
+            url.to_string(),
+            "--wallet".to_string(),
+            wallet_name.to_string(),
+            "--method".to_string(),
+            method.to_string(),
+            "--no-passphrase".to_string(),
+        ];
+
+        if let Some(body) = body {
+            args.push("--body".to_string());
+            args.push(body.to_string());
+        }
+
+        self.run_owned_command(&args)
+    }
+
+    fn fund_balance(&self, wallet_name: &str, chain: &str) -> Result<String, String> {
+        self.run_command(&["fund", "balance", "--wallet", wallet_name, "--chain", chain])
     }
 
     fn create_policy(&self, policy_id: &str, chain_ids: &[&str]) -> Result<String, String> {

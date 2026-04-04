@@ -12,6 +12,16 @@ pub struct AgentActionRequest {
     pub amount_usd: f64,
     pub chain: String,
     pub reason: String,
+    #[serde(default)]
+    pub execute_now: bool,
+    #[serde(default = "default_http_method")]
+    pub http_method: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_body: Option<String>,
+}
+
+fn default_http_method() -> String {
+    "GET".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -151,12 +161,15 @@ pub enum EventType {
     SetupCompleted,
     HeartbeatReceived,
     ActionAllowed,
+    ActionExecuted,
+    ActionExecutionFailed,
     ActionDenied,
     PolicyUpdated,
     AgentFrozen,
     AgentUnfrozen,
     KeyReissued,
     ResetCompleted,
+    RecoveryPrepared,
     RecoverySwept,
 }
 
@@ -241,6 +254,17 @@ pub struct ActionResponse {
     pub reason: String,
     pub simulated_balance_usd: f64,
     pub status: AgentStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution: Option<ActionExecution>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActionExecution {
+    pub attempted: bool,
+    pub succeeded: bool,
+    pub method: String,
+    pub url: String,
+    pub summary: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -265,6 +289,16 @@ pub struct ResetResponse {
 pub struct UnfreezeResponse {
     pub status: AgentStatus,
     pub new_key_id: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RecoveryResponse {
+    pub status: AgentStatus,
+    pub recovery_wallet: Option<WalletInfo>,
+    pub swept: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub balance_snapshot: Option<String>,
     pub reason: String,
 }
 

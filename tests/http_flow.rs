@@ -66,6 +66,22 @@ async fn integration_http_flow_covers_setup_policy_actions_and_recovery() {
     assert_eq!(setup_json["status"], "active");
     assert_eq!(setup_json["simulated_balance_usd"], 100.0);
 
+    let service_schema = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/service-schema?url=https%3A%2F%2Fblocksearch.dev%2Fapi%2Fentity%2Fsearch")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(service_schema.status(), StatusCode::OK);
+    let service_schema_json = json_response(service_schema).await;
+    assert_eq!(service_schema_json["input"]["method"], "GET");
+    assert_eq!(service_schema_json["input"]["queryParams"]["query"]["required"], true);
+
     let policy_update = app
         .clone()
         .oneshot(
@@ -119,7 +135,9 @@ async fn integration_http_flow_covers_setup_policy_actions_and_recovery() {
                         },
                         "amount_usd": 5,
                         "chain": "solana",
-                        "reason": "safe action"
+                        "reason": "safe action",
+                        "execute_now": true,
+                        "http_method": "GET"
                     })
                     .to_string(),
                 ))
@@ -131,6 +149,8 @@ async fn integration_http_flow_covers_setup_policy_actions_and_recovery() {
     let allowed_json = json_response(allowed_action).await;
     assert_eq!(allowed_json["decision"], "allowed");
     assert_eq!(allowed_json["status"], "active");
+    assert_eq!(allowed_json["execution"]["attempted"], true);
+    assert_eq!(allowed_json["execution"]["succeeded"], true);
 
     let bad_target_action = app
         .clone()
@@ -161,6 +181,23 @@ async fn integration_http_flow_covers_setup_policy_actions_and_recovery() {
     let bad_target_json = json_response(bad_target_action).await;
     assert_eq!(bad_target_json["decision"], "frozen");
     assert_eq!(bad_target_json["status"], "frozen");
+
+    let recover = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/recover")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recover.status(), StatusCode::OK);
+    let recover_json = json_response(recover).await;
+    assert_eq!(recover_json["status"], "frozen");
+    assert_eq!(recover_json["swept"], false);
+    assert!(recover_json["balance_snapshot"].is_string());
 
     let unfreeze = app
         .clone()

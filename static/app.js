@@ -13,6 +13,7 @@ const presetActions = document.getElementById("preset-actions");
 const presetActionsEmpty = document.getElementById("preset-actions-empty");
 const overspendBtn = document.getElementById("overspend-btn");
 const badTargetBtn = document.getElementById("bad-target-btn");
+const recoverBtn = document.getElementById("recover-btn");
 
 // OWS metadata
 const owsWallet = document.getElementById("ows-wallet");
@@ -88,6 +89,18 @@ async function loadSolanaPresetServices() {
   return solanaPresetSnapshot.services || [];
 }
 
+async function fetchServiceSchema(url) {
+  return fetchJson(`/api/service-schema?url=${encodeURIComponent(url)}`);
+}
+
+function ensureHttpsUrl(value) {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) {
+    return "";
+  }
+  return trimmed.includes("://") ? trimmed : `https://${trimmed}`;
+}
+
 function normalizeDestination(value) {
   const trimmed = String(value || "").trim();
   if (!trimmed) {
@@ -141,6 +154,111 @@ function formatPriceUsdc(amount) {
     return value.toFixed(2);
   }
   return value.toFixed(2);
+}
+
+function coercePromptValue(rawValue, fieldSpec = {}) {
+  const trimmed = String(rawValue || "").trim();
+  if (!trimmed) {
+    return "";
+  }
+
+  if (fieldSpec.type === "number") {
+    const numeric = Number(trimmed);
+    return Number.isFinite(numeric) ? numeric : trimmed;
+  }
+
+  return trimmed;
+}
+
+async function collectExecutionConfig(service) {
+  const schema = await fetchServiceSchema(service.target_value);
+  const input = schema.input || {};
+  const method = String(input.method || "GET").toUpperCase();
+  let requestUrl = ensureHttpsUrl(schema.resource || service.target_value);
+  let httpBody = null;
+
+  const queryParams = input.queryParams || {};
+  const queryEntries = Object.entries(queryParams);
+  if (queryEntries.length > 0) {
+    const url = new URL(requestUrl);
+    for (const [name, spec] of queryEntries) {
+      const required = Boolean(spec?.required);
+      const description = spec?.description ? `\n${spec.description}` : "";
+      const rawValue = window.prompt(
+        `${service.vendor}: ${name}${required ? " (required)" : " (optional)"}${description}`,
+        "",
+      );
+
+      if (rawValue === null) {
+        return null;
+      }
+
+      const trimmed = rawValue.trim();
+      if (!trimmed) {
+        if (required) {
+          window.alert(`Missing required query param: ${name}`);
+          return null;
+        }
+        continue;
+      }
+
+      url.searchParams.set(name, trimmed);
+    }
+    requestUrl = url.toString();
+  }
+
+  const bodyFields = input.bodyFields || {};
+  const bodyEntries = Object.entries(bodyFields);
+  if (bodyEntries.length > 0) {
+    const payload = {};
+    for (const [name, spec] of bodyEntries) {
+      const required = Boolean(spec?.required);
+      const description = spec?.description ? `\n${spec.description}` : "";
+      const rawValue = window.prompt(
+        `${service.vendor}: ${name}${required ? " (required)" : " (optional)"}${description}`,
+        "",
+      );
+
+      if (rawValue === null) {
+        return null;
+      }
+
+      const trimmed = rawValue.trim();
+      if (!trimmed) {
+        if (required) {
+          window.alert(`Missing required body field: ${name}`);
+          return null;
+        }
+        continue;
+      }
+
+      payload[name] = coercePromptValue(trimmed, spec || {});
+    }
+
+    if (Object.keys(payload).length > 0) {
+      httpBody = JSON.stringify(payload);
+    }
+  } else if (method !== "GET") {
+    const freeformBody = window.prompt(
+      `${service.vendor} expects ${method}. Paste optional JSON body, or leave blank for none.`,
+      "",
+    );
+
+    if (freeformBody === null) {
+      return null;
+    }
+
+    if (freeformBody.trim()) {
+      httpBody = freeformBody.trim();
+    }
+  }
+
+  return {
+    url: requestUrl,
+    httpMethod: method,
+    httpBody,
+    schema,
+  };
 }
 
 function renderPresetActions() {
@@ -296,11 +414,14 @@ const EVENT_CONFIG = {
   setup_completed:    { icon: ">>", cls: "ev-info",     label: "Setup" },
   heartbeat_received: { icon: "~~", cls: "ev-heartbeat", label: "Lease Renewed" },
   action_allowed:     { icon: "OK", cls: "ev-allowed",  label: "Allowed" },
+  action_executed:    { icon: "$$", cls: "ev-allowed",  label: "Executed" },
+  action_execution_failed: { icon: "!!", cls: "ev-denied", label: "Exec Failed" },
   action_denied:      { icon: "!!", cls: "ev-denied",   label: "Denied" },
   policy_updated:     { icon: "::", cls: "ev-info",     label: "Policy Updated" },
   agent_frozen:       { icon: "XX", cls: "ev-frozen",   label: "FROZEN" },
   agent_unfrozen:     { icon: "<<", cls: "ev-unfrozen", label: "Unfrozen" },
   key_reissued:       { icon: "++", cls: "ev-info",     label: "Key Reissued" },
+  recovery_prepared:  { icon: "RP", cls: "ev-info",     label: "Recovery" },
   reset_completed:    { icon: "--", cls: "ev-info",     label: "Reset" },
   recovery_swept:     { icon: "$$", cls: "ev-frozen",   label: "Swept" },
 };
@@ -334,17 +455,20 @@ function renderTimeline(events) {
     timeline.appendChild(renderEvent(events[i]));
   }
 }
-function buildPresetActionPayload(service) {
+function buildPresetActionPayload(service, executionConfig = {}) {
   return {
     action_type: "pay_api",
     vendor: service.vendor,
     target: {
       target_type: "http_host",
-      target_value: service.target_value,
+      target_value: executionConfig.url || service.target_value,
     },
     amount_usd: Number(service.price_usdc) || 0,
     chain: "solana",
     reason: `Pay approved Solana x402 service ${service.vendor}`,
+    execute_now: true,
+    http_method: executionConfig.httpMethod || "GET",
+    http_body: executionConfig.httpBody ?? null,
   };
 }
 
@@ -485,6 +609,12 @@ document.getElementById("unfreeze-btn").addEventListener("click", async () => {
   await refreshStatus();
 });
 
+recoverBtn.addEventListener("click", async () => {
+  const response = await fetchJson("/api/recover", { method: "POST" });
+  incidentReason.textContent = response.reason;
+  await refreshStatus();
+});
+
 presetActions.addEventListener("click", async (event) => {
   const button = event.target.closest("[data-preset-index]");
   if (!button) {
@@ -499,9 +629,14 @@ presetActions.addEventListener("click", async (event) => {
 
   button.disabled = true;
   try {
+    const executionConfig = await collectExecutionConfig(service);
+    if (!executionConfig) {
+      return;
+    }
+
     await fetchJson("/api/agent-action", {
       method: "POST",
-      body: JSON.stringify(buildPresetActionPayload(service)),
+      body: JSON.stringify(buildPresetActionPayload(service, executionConfig)),
     });
     await refreshStatus();
   } finally {

@@ -19,10 +19,12 @@ pub fn build_app(app_state: AppState) -> Router {
         .route("/api/setup", post(routes::setup))
         .route("/api/status", get(routes::status))
         .route("/api/presets/solana-x402", get(routes::solana_x402_preset))
+        .route("/api/service-schema", get(routes::service_schema))
         .route("/api/heartbeat", post(routes::heartbeat))
         .route("/api/renew-lease", post(routes::heartbeat))
         .route("/api/agent-action", post(routes::agent_action))
         .route("/api/policy", post(routes::update_policy))
+        .route("/api/recover", post(routes::recover))
         .route("/api/unfreeze", post(routes::unfreeze))
         .route("/api/reset", post(routes::reset));
 

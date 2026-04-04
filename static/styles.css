@@ -23,6 +23,7 @@ h3 { margin: 12px 0 6px; font-size: 12px; color: #6b8aad; text-transform: upperc
 .incident-text p { margin: 2px 0 0; color: #c47070; font-size: 12px; }
 .incident-action { background: #ff3b3b; color: #fff; border: 0; border-radius: 8px; padding: 8px 14px; font-weight: 700; font-size: 12px; cursor: pointer; white-space: nowrap; }
 .incident-action:hover { background: #ff5555; }
+.incident-secondary { white-space: nowrap; }
 @keyframes flash { 0%, 100% { border-color: #6b1a1a; } 50% { border-color: #ff3b3b; } }
 
 /* --- Grid --- */
