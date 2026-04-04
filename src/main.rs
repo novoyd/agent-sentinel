@@ -1,29 +1,9 @@
-mod audit;
-mod ows;
-mod policy;
-mod routes;
-mod state;
-mod types;
-
-use axum::{routing::{get, post}, Router};
-use tower_http::services::ServeDir;
+use agent_sentinel::{build_app, state};
 
 #[tokio::main]
 async fn main() {
     let app_state = state::new_app_state();
-
-    let api_routes = Router::new()
-        .route("/api/setup", post(routes::setup))
-        .route("/api/status", get(routes::status))
-        .route("/api/heartbeat", post(routes::heartbeat))
-        .route("/api/renew-lease", post(routes::heartbeat))
-        .route("/api/agent-action", post(routes::agent_action))
-        .route("/api/unfreeze", post(routes::unfreeze))
-        .route("/api/reset", post(routes::reset));
-
-    let app = api_routes
-        .fallback_service(ServeDir::new("static"))
-        .with_state(app_state);
+    let app = build_app(app_state);
 
     let port = std::env::var("PORT")
         .ok()

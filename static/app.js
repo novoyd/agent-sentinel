@@ -9,16 +9,36 @@ const hbBar = document.getElementById("hb-bar");
 const incidentBanner = document.getElementById("incident-banner");
 const incidentReason = document.getElementById("incident-reason");
 const timeline = document.getElementById("timeline");
+const presetActions = document.getElementById("preset-actions");
+const presetActionsEmpty = document.getElementById("preset-actions-empty");
+const overspendBtn = document.getElementById("overspend-btn");
+const badTargetBtn = document.getElementById("bad-target-btn");
 
 // OWS metadata
 const owsWallet = document.getElementById("ows-wallet");
 const owsRecovery = document.getElementById("ows-recovery");
 const owsPolicy = document.getElementById("ows-policy");
 const owsKey = document.getElementById("ows-key");
+const owsLeaseExpiry = document.getElementById("ows-lease-expiry");
 const owsBridge = document.getElementById("ows-bridge");
 const policyMax = document.getElementById("policy-max");
 const policyVendors = document.getElementById("policy-vendors");
+const policyTargets = document.getElementById("policy-targets");
 const policyHb = document.getElementById("policy-hb");
+const configMax = document.getElementById("config-max");
+const configLeaseDays = document.getElementById("config-lease-days");
+const configLeaseHours = document.getElementById("config-lease-hours");
+const configLeaseMinutes = document.getElementById("config-lease-minutes");
+const configLeaseSeconds = document.getElementById("config-lease-seconds");
+const configVendors = document.getElementById("config-vendors");
+const configStatus = document.getElementById("config-status");
+const policyForm = document.getElementById("policy-form");
+const savePolicyBtn = document.getElementById("save-policy-btn");
+
+let configDirty = false;
+let configStatusLockUntil = 0;
+let solanaPresetSnapshot = null;
+let approvedPresetServices = [];
 
 // --- Helpers ---
 async function fetchJson(url, options = {}) {
@@ -26,8 +46,21 @@ async function fetchJson(url, options = {}) {
     headers: { "Content-Type": "application/json" },
     ...options,
   });
-  if (!response.ok) throw new Error(`Request failed: ${response.status}`);
-  return response.json();
+
+  const contentType = response.headers.get("content-type") || "";
+  const payload = contentType.includes("application/json")
+    ? await response.json()
+    : await response.text();
+
+  if (!response.ok) {
+    const message =
+      typeof payload === "string"
+        ? payload
+        : payload?.reason || payload?.message || JSON.stringify(payload);
+    throw new Error(message || `Request failed: ${response.status}`);
+  }
+
+  return payload;
 }
 
 function truncate(str, len) {
@@ -38,11 +71,223 @@ function truncate(str, len) {
 function bridgeLabel(mode) {
   switch (mode) {
     case "cli":
-      return "OWS CLI (real)";
+      return "Local OWS";
     case "mock":
-      return "Mock bridge";
+      return "Fallback mode";
     default:
       return "-";
+  }
+}
+
+async function loadSolanaPresetServices() {
+  if (solanaPresetSnapshot) {
+    return solanaPresetSnapshot.services || [];
+  }
+
+  solanaPresetSnapshot = await fetchJson("/api/presets/solana-x402");
+  return solanaPresetSnapshot.services || [];
+}
+
+function normalizeDestination(value) {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) {
+    return "";
+  }
+
+  try {
+    const withScheme = trimmed.includes("://") ? trimmed : `https://${trimmed}`;
+    const url = new URL(withScheme);
+    const hostname = url.hostname.toLowerCase();
+    const pathname = url.pathname.replace(/\/+$/, "").replace(/^\/+/, "");
+    return pathname ? `${hostname}/${pathname}` : hostname;
+  } catch {
+    const withoutScheme = trimmed.split("://").at(-1);
+    const withoutQuery = withoutScheme.split(/[?#]/)[0];
+    const [hostPort, ...pathParts] = withoutQuery.split("/");
+    const hostname = hostPort.split(":")[0].trim().toLowerCase();
+    const pathname = pathParts.join("/").replace(/\/+$/, "").trim();
+    return pathname ? `${hostname}/${pathname}` : hostname;
+  }
+}
+
+function targetRuleMatches(allowedValue, serviceTarget) {
+  const normalizedAllowed = normalizeDestination(allowedValue);
+  const normalizedTarget = normalizeDestination(serviceTarget);
+
+  if (!normalizedAllowed || !normalizedTarget) {
+    return false;
+  }
+
+  return (
+    normalizedAllowed === normalizedTarget
+    || normalizedTarget.startsWith(`${normalizedAllowed}/`)
+  );
+}
+
+function formatVendorLabel(vendor) {
+  return String(vendor || "")
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function formatPriceUsdc(amount) {
+  const value = Number(amount) || 0;
+  if (value < 0.01) {
+    return value.toFixed(3);
+  }
+  if (value < 1) {
+    return value.toFixed(2);
+  }
+  return value.toFixed(2);
+}
+
+function renderPresetActions() {
+  if (!presetActions) {
+    return;
+  }
+
+  presetActions.innerHTML = "";
+
+  if (approvedPresetServices.length === 0) {
+    presetActions.appendChild(presetActionsEmpty);
+    overspendBtn.disabled = true;
+    badTargetBtn.disabled = true;
+    return;
+  }
+
+  overspendBtn.disabled = false;
+  badTargetBtn.disabled = false;
+
+  approvedPresetServices.forEach((service, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "preset-action";
+    button.dataset.presetIndex = String(index);
+
+    button.innerHTML = `
+      <span class="preset-action-main">
+        <strong>${formatVendorLabel(service.vendor)}</strong>
+        <small>${normalizeDestination(service.target_value)}</small>
+      </span>
+      <span class="preset-action-price">${formatPriceUsdc(service.price_usdc)} USDC</span>
+    `;
+
+    presetActions.appendChild(button);
+  });
+}
+
+async function syncApprovedPresetServices(policy = {}) {
+  const services = await loadSolanaPresetServices();
+  const allowedRules = policy.allowed_vendor_targets || [];
+  const allowedVendors = new Set((policy.allowed_vendors || []).map((vendor) => String(vendor || "").trim().toLowerCase()));
+
+  approvedPresetServices = services.filter((service) =>
+    allowedVendors.has(String(service.vendor || "").trim().toLowerCase())
+    && (
+    allowedRules.some((rule) =>
+      rule.vendor === service.vendor
+      && (rule.allowed_values || []).some((value) => targetRuleMatches(value, service.target_value)),
+    ))
+  );
+
+  renderPresetActions();
+}
+
+function formatTargetRules(rules = []) {
+  return rules
+    .flatMap((rule) =>
+      (rule.allowed_values || []).map((value) => `${rule.vendor} -> ${value}`),
+    )
+    .join(", ");
+}
+
+function secondsToDurationParts(totalSeconds) {
+  const safeSeconds = Math.max(0, Number(totalSeconds) || 0);
+  const days = Math.floor(safeSeconds / 86400);
+  const hours = Math.floor((safeSeconds % 86400) / 3600);
+  const minutes = Math.floor((safeSeconds % 3600) / 60);
+  const seconds = safeSeconds % 60;
+
+  return { days, hours, minutes, seconds };
+}
+
+function durationPartsToSeconds() {
+  const days = Math.max(0, Number(configLeaseDays.value) || 0);
+  const hours = Math.max(0, Number(configLeaseHours.value) || 0);
+  const minutes = Math.max(0, Number(configLeaseMinutes.value) || 0);
+  const seconds = Math.max(0, Number(configLeaseSeconds.value) || 0);
+
+  return Math.trunc(days) * 86400
+    + Math.trunc(hours) * 3600
+    + Math.trunc(minutes) * 60
+    + Math.trunc(seconds);
+}
+
+function formatDuration(totalSeconds) {
+  const { days, hours, minutes, seconds } = secondsToDurationParts(totalSeconds);
+  const parts = [];
+
+  if (days) parts.push(`${days}d`);
+  if (hours) parts.push(`${hours}h`);
+  if (minutes) parts.push(`${minutes}m`);
+  if (seconds || parts.length === 0) parts.push(`${seconds}s`);
+
+  return parts.join(" ");
+}
+
+function setConfigStatus(message, variant = "") {
+  configStatusLockUntil = Date.now() + 4000;
+  configStatus.textContent = message;
+  configStatus.className = `card-sub config-status${variant ? ` status-${variant}` : ""}`;
+}
+
+async function savePolicy() {
+  console.debug("[sentinel-ui] save policy triggered");
+
+  const vendors = configVendors.value
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+
+  const maxSpend = Number(configMax.value);
+  const leaseTtl = durationPartsToSeconds();
+
+  if (!Number.isFinite(maxSpend) || maxSpend <= 0) {
+    setConfigStatus("Max per tx must be a positive number.", "error");
+    return;
+  }
+
+  if (!Number.isInteger(leaseTtl) || leaseTtl <= 0) {
+    setConfigStatus("Access lease must be greater than zero.", "error");
+    return;
+  }
+
+  if (vendors.length === 0) {
+    setConfigStatus("Add at least one allowed vendor.", "error");
+    return;
+  }
+
+  savePolicyBtn.disabled = true;
+  setConfigStatus("Saving policy...", "working");
+
+  try {
+    await fetchJson("/api/policy", {
+      method: "POST",
+      body: JSON.stringify({
+        max_spend_per_tx: maxSpend,
+        heartbeat_timeout_sec: leaseTtl,
+        allowed_vendors: vendors,
+      }),
+    });
+    configDirty = false;
+    setConfigStatus("Policy saved and persisted.", "success");
+    await refreshStatus();
+  } catch (error) {
+    setConfigStatus(`Save failed: ${error.message}`, "error");
+  } finally {
+    savePolicyBtn.disabled = false;
   }
 }
 
@@ -52,6 +297,7 @@ const EVENT_CONFIG = {
   heartbeat_received: { icon: "~~", cls: "ev-heartbeat", label: "Lease Renewed" },
   action_allowed:     { icon: "OK", cls: "ev-allowed",  label: "Allowed" },
   action_denied:      { icon: "!!", cls: "ev-denied",   label: "Denied" },
+  policy_updated:     { icon: "::", cls: "ev-info",     label: "Policy Updated" },
   agent_frozen:       { icon: "XX", cls: "ev-frozen",   label: "FROZEN" },
   agent_unfrozen:     { icon: "<<", cls: "ev-unfrozen", label: "Unfrozen" },
   key_reissued:       { icon: "++", cls: "ev-info",     label: "Key Reissued" },
@@ -88,6 +334,48 @@ function renderTimeline(events) {
     timeline.appendChild(renderEvent(events[i]));
   }
 }
+function buildPresetActionPayload(service) {
+  return {
+    action_type: "pay_api",
+    vendor: service.vendor,
+    target: {
+      target_type: "http_host",
+      target_value: service.target_value,
+    },
+    amount_usd: Number(service.price_usdc) || 0,
+    chain: "solana",
+    reason: `Pay approved Solana x402 service ${service.vendor}`,
+  };
+}
+
+function buildOverspendPayload(policy) {
+  const service = approvedPresetServices[0];
+  if (!service) {
+    return null;
+  }
+
+  return {
+    ...buildPresetActionPayload(service),
+    amount_usd: Math.max((Number(policy?.max_spend_per_tx) || 0) + 25, 500),
+    reason: `Overspend test on approved service ${service.vendor}`,
+  };
+}
+
+function buildBadTargetPayload() {
+  const service = approvedPresetServices[0];
+  if (!service) {
+    return null;
+  }
+
+  return {
+    ...buildPresetActionPayload(service),
+    target: {
+      target_type: "http_host",
+      target_value: "https://evil.example/x402/rogue-endpoint",
+    },
+    reason: `Bad target test for approved service ${service.vendor}`,
+  };
+}
 
 // --- Status refresh ---
 async function refreshStatus() {
@@ -106,7 +394,7 @@ async function refreshStatus() {
     // Heartbeat
     const remaining = data.lease_seconds_remaining ?? data.heartbeat_seconds_remaining;
     if (remaining !== null && remaining !== undefined) {
-      hbCountdown.textContent = `${remaining}s`;
+      hbCountdown.textContent = formatDuration(remaining);
       hbDot.className = remaining > 10 ? "hb-dot hb-alive" : "hb-dot hb-warning";
       const pct = Math.max(0, (remaining / data.policy.heartbeat_timeout_sec) * 100);
       hbBar.style.width = pct + "%";
@@ -130,30 +418,49 @@ async function refreshStatus() {
     owsRecovery.textContent = data.recovery_wallet ? truncate(data.recovery_wallet.address, 20) : "-";
     owsPolicy.textContent = data.ows_policy_id || "-";
     owsKey.textContent = data.ows_key_id ? truncate(data.ows_key_id, 16) : (s === "frozen" ? "REVOKED" : "-");
+    owsLeaseExpiry.textContent = data.lease_expires_at
+      ? new Date(data.lease_expires_at).toLocaleTimeString()
+      : (s === "frozen" ? "EXPIRED" : "-");
     owsBridge.textContent = bridgeLabel(data.bridge_mode);
 
     // Policy
     policyMax.textContent = `$${data.policy.max_spend_per_tx}`;
     policyVendors.textContent = data.policy.allowed_vendors.join(", ");
-    policyHb.textContent = `${data.policy.heartbeat_timeout_sec}s`;
+    policyTargets.textContent = (data.policy.allowed_vendor_targets || [])
+      .flatMap((rule) => (rule.allowed_values || []).map((value) => `${rule.vendor} -> ${value}`))
+      .slice(0, 4)
+      .join(", ") || "-";
+    policyHb.textContent = formatDuration(data.policy.heartbeat_timeout_sec);
+
+    if (!configDirty) {
+      configMax.value = data.policy.max_spend_per_tx;
+      const parts = secondsToDurationParts(data.policy.heartbeat_timeout_sec);
+      configLeaseDays.value = parts.days;
+      configLeaseHours.value = parts.hours;
+      configLeaseMinutes.value = parts.minutes;
+      configLeaseSeconds.value = parts.seconds;
+      configVendors.value = data.policy.allowed_vendors.join(", ");
+      if (Date.now() > configStatusLockUntil) {
+        configStatus.textContent = "No local changes.";
+        configStatus.className = "card-sub config-status";
+      }
+    }
+
+    try {
+      await syncApprovedPresetServices(data.policy);
+    } catch (presetError) {
+      approvedPresetServices = [];
+      renderPresetActions();
+      console.warn("[sentinel-ui] failed to load Solana preset actions", presetError);
+    }
 
     // Timeline
     renderTimeline(data.events);
   } catch (error) {
     statusText.textContent = "ERROR";
     statusBadge.className = "status-badge status-frozen";
-  }
-}
-
-// --- Action payloads ---
-function actionPayload(kind) {
-  switch (kind) {
-    case "overspend":
-      return { action_type: "pay_api", vendor: "openai", amount_usd: 500, chain: "solana", reason: "Bulk inference job" };
-    case "vendor":
-      return { action_type: "pay_api", vendor: "unknown_vendor", amount_usd: 5, chain: "solana", reason: "Unknown vendor test" };
-    default:
-      return { action_type: "pay_api", vendor: "openai", amount_usd: 5, chain: "solana", reason: "Summarize research paper" };
+    approvedPresetServices = [];
+    renderPresetActions();
   }
 }
 
@@ -169,7 +476,7 @@ document.getElementById("reset-btn").addEventListener("click", async () => {
 });
 
 document.getElementById("heartbeat-btn").addEventListener("click", async () => {
-  await fetchJson("/api/heartbeat", { method: "POST" });
+  await fetchJson("/api/renew-lease", { method: "POST" });
   await refreshStatus();
 });
 
@@ -178,14 +485,72 @@ document.getElementById("unfreeze-btn").addEventListener("click", async () => {
   await refreshStatus();
 });
 
-document.querySelectorAll("[data-action]").forEach((button) => {
-  button.addEventListener("click", async () => {
+presetActions.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-preset-index]");
+  if (!button) {
+    return;
+  }
+
+  const index = Number(button.dataset.presetIndex);
+  const service = approvedPresetServices[index];
+  if (!service) {
+    return;
+  }
+
+  button.disabled = true;
+  try {
     await fetchJson("/api/agent-action", {
       method: "POST",
-      body: JSON.stringify(actionPayload(button.dataset.action)),
+      body: JSON.stringify(buildPresetActionPayload(service)),
     });
     await refreshStatus();
+  } finally {
+    button.disabled = false;
+  }
+});
+
+overspendBtn.addEventListener("click", async () => {
+  const payload = buildOverspendPayload({
+    max_spend_per_tx: Number(configMax.value) || 0,
   });
+  if (!payload) {
+    return;
+  }
+
+  await fetchJson("/api/agent-action", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  await refreshStatus();
+});
+
+badTargetBtn.addEventListener("click", async () => {
+  const payload = buildBadTargetPayload();
+  if (!payload) {
+    return;
+  }
+
+  await fetchJson("/api/agent-action", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  await refreshStatus();
+});
+
+[configMax, configLeaseDays, configLeaseHours, configLeaseMinutes, configLeaseSeconds, configVendors].forEach((input) => {
+  input.addEventListener("input", () => {
+    configDirty = true;
+    setConfigStatus("Unsaved changes.");
+  });
+});
+
+policyForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  await savePolicy();
+});
+
+savePolicyBtn.addEventListener("click", async () => {
+  await savePolicy();
 });
 
 // --- Init ---

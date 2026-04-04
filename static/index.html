@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Agent Sentinel</title>
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/styles.css?v=20260404-1108" />
   </head>
   <body>
     <main class="app">
@@ -15,6 +15,7 @@
           <p class="sub">Runtime containment for OWS-powered agent wallets.</p>
         </div>
         <div class="actions">
+          <a href="/targets.html" class="ghost nav-link">Targets</a>
           <button id="setup-btn">Initialize</button>
           <button id="reset-btn" class="ghost">Reset</button>
         </div>
@@ -61,6 +62,7 @@
             <div><dt>Recovery Wallet</dt><dd id="ows-recovery">-</dd></div>
             <div><dt>Policy ID</dt><dd id="ows-policy">-</dd></div>
             <div><dt>API Key</dt><dd id="ows-key">-</dd></div>
+            <div><dt>Lease Expires</dt><dd id="ows-lease-expiry">-</dd></div>
             <div><dt>Bridge</dt><dd id="ows-bridge">-</dd></div>
           </dl>
 
@@ -68,23 +70,81 @@
           <dl class="meta">
             <div><dt>Max/tx</dt><dd id="policy-max">-</dd></div>
             <div><dt>Vendors</dt><dd id="policy-vendors">-</dd></div>
+            <div><dt>Destinations</dt><dd id="policy-targets">-</dd></div>
             <div><dt>Lease TTL</dt><dd id="policy-hb">-</dd></div>
           </dl>
         </article>
 
-        <!-- Simulator Panel -->
+        <!-- Actions Panel -->
         <article class="card">
-          <h2>Agent Simulator</h2>
-          <p class="card-sub">Simulate agent actions or use the example client.</p>
-          <div class="stack">
-            <button data-action="safe" class="btn-allow">Safe Spend ($5)</button>
-            <button data-action="overspend" class="btn-deny">Overspend ($500)</button>
-            <button data-action="vendor" class="btn-deny">Unknown Vendor</button>
+          <h2>Approved Solana x402 Actions</h2>
+          <p class="card-sub">
+            Run real preset-backed actions from the destinations currently approved in policy.
+          </p>
+          <div id="preset-actions" class="preset-stack">
+            <p id="preset-actions-empty" class="card-sub preset-empty">
+              Import the Solana x402 preset on the targets page to unlock real approved actions here.
+            </p>
+          </div>
+          <h3>Incident Tests</h3>
+          <div class="stack incident-stack">
+            <button id="overspend-btn" class="btn-deny">Overspend Current Vendor</button>
+            <button id="bad-target-btn" class="btn-deny">Approved Vendor, Bad Target</button>
             <button id="heartbeat-btn" class="ghost">Renew Lease</button>
           </div>
           <p class="card-sub" style="margin-top:12px">
             <code>bash examples/agent-client.sh</code>
           </p>
+        </article>
+
+        <article class="card">
+          <h2>Policy Controls</h2>
+          <p class="card-sub">Persisted locally and restored on boot.</p>
+          <form id="policy-form" class="config-form">
+            <div class="config-grid">
+              <label class="config-field">
+                <span>Max Per Tx (USD)</span>
+                <input id="config-max" type="number" min="0.01" step="0.01" />
+              </label>
+              <label class="config-field config-field-wide">
+                <span>Access Lease</span>
+                <div class="duration-grid">
+                  <label class="duration-cell">
+                    <small>Days</small>
+                    <input id="config-lease-days" type="number" min="0" step="1" />
+                  </label>
+                  <label class="duration-cell">
+                    <small>Hours</small>
+                    <input id="config-lease-hours" type="number" min="0" step="1" />
+                  </label>
+                  <label class="duration-cell">
+                    <small>Minutes</small>
+                    <input id="config-lease-minutes" type="number" min="0" step="1" />
+                  </label>
+                  <label class="duration-cell">
+                    <small>Seconds</small>
+                    <input id="config-lease-seconds" type="number" min="0" step="1" />
+                  </label>
+                </div>
+              </label>
+            </div>
+            <label class="config-vendors">
+              <span>Allowed Vendors</span>
+              <textarea id="config-vendors" rows="3" placeholder="openai, allium, firecrawl"></textarea>
+              <small>Comma-separated vendor identities used by the operator policy.</small>
+            </label>
+            <div class="config-vendors config-note-card">
+              <span>Approved Destinations</span>
+              <small>Manage service names and destination URLs on the dedicated targets page instead of editing low-level rules here.</small>
+              <div class="actions">
+                <a href="/targets.html" class="ghost nav-link">Open Targets Page</a>
+              </div>
+            </div>
+            <div class="config-actions">
+              <button id="save-policy-btn" type="button">Save Policy</button>
+              <p id="config-status" class="card-sub config-status">No local changes.</p>
+            </div>
+          </form>
         </article>
       </section>
 
@@ -97,6 +157,6 @@
       </section>
     </main>
 
-    <script src="/app.js"></script>
+    <script src="/app.js?v=20260404-1108"></script>
   </body>
 </html>

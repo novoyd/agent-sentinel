@@ -9,7 +9,13 @@ pub trait OwsBridge: Send + Sync {
     fn sign_message(&self, wallet_name: &str, chain: &str, message: &str) -> Result<String, String>;
     fn create_policy(&self, policy_id: &str, chain_ids: &[&str]) -> Result<String, String>;
     fn delete_policy(&self, policy_id: &str) -> Result<(), String>;
-    fn create_api_key(&self, name: &str, wallet_name: &str, policy_id: &str) -> Result<KeyInfo, String>;
+    fn create_api_key(
+        &self,
+        name: &str,
+        wallet_name: &str,
+        policy_id: &str,
+        expires_at: Option<&str>,
+    ) -> Result<KeyInfo, String>;
     fn revoke_api_key(&self, key_id: &str) -> Result<(), String>;
 }
 
@@ -60,7 +66,13 @@ impl OwsBridge for MockBridge {
         Ok(())
     }
 
-    fn create_api_key(&self, _name: &str, _wallet_name: &str, _policy_id: &str) -> Result<KeyInfo, String> {
+    fn create_api_key(
+        &self,
+        _name: &str,
+        _wallet_name: &str,
+        _policy_id: &str,
+        _expires_at: Option<&str>,
+    ) -> Result<KeyInfo, String> {
         Ok(KeyInfo {
             id: Uuid::new_v4().to_string(),
         })
@@ -217,13 +229,25 @@ impl OwsBridge for CliBridge {
         Ok(())
     }
 
-    fn create_api_key(&self, name: &str, wallet_name: &str, policy_id: &str) -> Result<KeyInfo, String> {
-        let output = self.run_command(&[
+    fn create_api_key(
+        &self,
+        name: &str,
+        wallet_name: &str,
+        policy_id: &str,
+        expires_at: Option<&str>,
+    ) -> Result<KeyInfo, String> {
+        let mut args = vec![
             "key", "create",
             "--name", name,
             "--wallet", wallet_name,
             "--policy", policy_id,
-        ])?;
+        ];
+        if let Some(expires_at) = expires_at {
+            args.push("--expires-at");
+            args.push(expires_at);
+        }
+
+        let output = self.run_command(&args)?;
 
         let id = Self::extract_key_id(&output).ok_or_else(|| {
             format!("Could not parse API key ID from ows output: {}", output)

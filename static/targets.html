@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Agent Sentinel Targets</title>
+    <link rel="stylesheet" href="/styles.css?v=20260404-1038" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="hero">
+        <div>
+          <p class="eyebrow">OWS DESTINATION REGISTRY</p>
+          <h1>Approved Destinations</h1>
+          <p class="sub">Store a service name and its destination URL in one place.</p>
+        </div>
+        <div class="actions">
+          <a href="/" class="ghost nav-link">Dashboard</a>
+        </div>
+      </header>
+
+      <section class="grid targets-grid">
+        <article class="card">
+          <h2>Registry Summary</h2>
+          <dl class="meta">
+            <div><dt>Vendors</dt><dd id="targets-vendor-count">0</dd></div>
+            <div><dt>Destinations</dt><dd id="targets-destination-count">0</dd></div>
+            <div><dt>Lease TTL</dt><dd id="targets-lease-ttl">-</dd></div>
+            <div><dt>Max / Tx</dt><dd id="targets-max-tx">-</dd></div>
+          </dl>
+          <p class="card-sub targets-note">
+            Add the human-friendly service name plus the destination URL. Sentinel normalizes the URL to a stable host/path form before saving, so different endpoints on the same host can coexist.
+          </p>
+        </article>
+
+        <article class="card">
+          <h2>Bulk Import</h2>
+          <p class="card-sub">Paste one rule per line as <code>name,url</code>.</p>
+          <div class="targets-bulk">
+            <textarea id="bulk-input" rows="8" placeholder="openai,https://api.openai.com/v1&#10;allium,https://api.allium.so"></textarea>
+            <div class="actions">
+              <button id="bulk-import-btn">Import Rules</button>
+              <button id="import-solana-preset-btn" class="ghost" type="button">Import Solana x402 Preset</button>
+              <button id="add-row-btn" class="ghost" type="button">Add Empty Row</button>
+            </div>
+            <p class="card-sub">
+              Preset imports the 10 live services we found whose x402 payment network is currently <code>solana</code>.
+            </p>
+            <p id="targets-status" class="card-sub config-status">No local changes.</p>
+          </div>
+        </article>
+      </section>
+
+      <section class="timeline-section">
+        <div class="targets-table-header">
+          <div>
+            <h2>Destination Rules</h2>
+            <p class="card-sub">Each row maps a trusted vendor to a concrete approved destination.</p>
+          </div>
+          <button id="save-targets-btn">Save Destinations</button>
+        </div>
+
+        <div class="targets-table-wrap">
+          <table class="targets-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Destination URL</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="targets-rows">
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <script src="/targets.js?v=20260404-1038"></script>
+  </body>
+</html>

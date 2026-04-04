@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 pub struct AgentActionRequest {
     pub action_type: ActionType,
     pub vendor: String,
+    #[serde(default)]
+    pub target: ActionTarget,
     pub amount_usd: f64,
     pub chain: String,
     pub reason: String,
@@ -21,12 +23,57 @@ pub enum ActionType {
     BuyService,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct ActionTarget {
+    pub target_type: TargetType,
+    pub target_value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetType {
+    #[default]
+    Unknown,
+    HttpHost,
+    WalletAddress,
+    ContractAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VendorTargetRule {
+    pub vendor: String,
+    pub target_type: TargetType,
+    pub allowed_values: Vec<String>,
+}
+
+fn default_vendor_target_rules() -> Vec<VendorTargetRule> {
+    vec![
+        VendorTargetRule {
+            vendor: "openai".to_string(),
+            target_type: TargetType::HttpHost,
+            allowed_values: vec!["api.openai.com".to_string()],
+        },
+        VendorTargetRule {
+            vendor: "allium".to_string(),
+            target_type: TargetType::HttpHost,
+            allowed_values: vec!["api.allium.so".to_string()],
+        },
+        VendorTargetRule {
+            vendor: "firecrawl".to_string(),
+            target_type: TargetType::HttpHost,
+            allowed_values: vec!["api.firecrawl.dev".to_string()],
+        },
+    ]
+}
+
 // --- Policy ---
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Policy {
     pub max_spend_per_tx: f64,
     pub allowed_vendors: Vec<String>,
+    #[serde(default = "default_vendor_target_rules")]
+    pub allowed_vendor_targets: Vec<VendorTargetRule>,
     pub heartbeat_timeout_sec: u64,
 }
 
@@ -39,9 +86,18 @@ impl Default for Policy {
                 "allium".to_string(),
                 "firecrawl".to_string(),
             ],
+            allowed_vendor_targets: default_vendor_target_rules(),
             heartbeat_timeout_sec: 30,
         }
     }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PolicyUpdateRequest {
+    pub max_spend_per_tx: Option<f64>,
+    pub allowed_vendors: Option<Vec<String>>,
+    pub allowed_vendor_targets: Option<Vec<VendorTargetRule>>,
+    pub heartbeat_timeout_sec: Option<u64>,
 }
 
 // --- Policy Decision ---
@@ -96,6 +152,7 @@ pub enum EventType {
     HeartbeatReceived,
     ActionAllowed,
     ActionDenied,
+    PolicyUpdated,
     AgentFrozen,
     AgentUnfrozen,
     KeyReissued,
@@ -136,6 +193,7 @@ pub struct SentinelState {
     pub simulated_balance_usd: f64,
     pub total_spent_usd: f64,
     pub last_heartbeat: Option<DateTime<Utc>>,
+    pub lease_expires_at: Option<DateTime<Utc>>,
     pub freeze_reason: Option<String>,
     pub events: Vec<AuditEvent>,
     /// OWS API key ID - stored so we can revoke it on freeze
@@ -157,6 +215,7 @@ impl Default for SentinelState {
             simulated_balance_usd: 0.0,
             total_spent_usd: 0.0,
             last_heartbeat: None,
+            lease_expires_at: None,
             freeze_reason: None,
             events: Vec::new(),
             ows_key_id: None,
@@ -219,6 +278,7 @@ pub struct StatusResponse {
     pub simulated_balance_usd: f64,
     pub total_spent_usd: f64,
     pub last_heartbeat: Option<DateTime<Utc>>,
+    pub lease_expires_at: Option<DateTime<Utc>>,
     pub heartbeat_seconds_remaining: Option<i64>,
     pub lease_seconds_remaining: Option<i64>,
     pub freeze_reason: Option<String>,

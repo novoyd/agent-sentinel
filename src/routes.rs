@@ -1,14 +1,25 @@
 use axum::{extract::State, http::StatusCode, Json};
 use chrono::Utc;
+use serde_json::Value;
+use std::collections::HashSet;
 
 use crate::audit::log_event;
 use crate::ows::{CliBridge, MockBridge, OwsBridge};
-use crate::policy::{check_heartbeat_timeout, evaluate_action};
+use crate::policy::{check_heartbeat_timeout, evaluate_action, normalize_vendor_target_rules};
 use crate::state::AppState;
+use crate::storage;
 use crate::types::*;
 
 /// Create the appropriate OWS bridge (real CLI or mock fallback).
 fn make_bridge() -> (Box<dyn OwsBridge>, BridgeMode) {
+    let force_mock = std::env::var("SENTINEL_FORCE_MOCK")
+        .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    if force_mock {
+        println!("[sentinel] SENTINEL_FORCE_MOCK enabled, using mock bridge");
+        return (Box::new(MockBridge), BridgeMode::Mock);
+    }
+
     match CliBridge::new() {
         Ok(cli) => {
             println!("[sentinel] Using real OWS CLI bridge");
@@ -21,6 +32,115 @@ fn make_bridge() -> (Box<dyn OwsBridge>, BridgeMode) {
     }
 }
 
+fn lease_expiry_from_now(ttl_sec: u64) -> chrono::DateTime<Utc> {
+    Utc::now() + chrono::Duration::seconds(ttl_sec as i64)
+}
+
+fn issue_leased_key(
+    bridge: &dyn OwsBridge,
+    wallet_name: &str,
+    policy_id: &str,
+    ttl_sec: u64,
+) -> Result<(String, chrono::DateTime<Utc>), String> {
+    let expires_at = lease_expiry_from_now(ttl_sec);
+    let key = bridge.create_api_key(
+        "sentinel-agent-key",
+        wallet_name,
+        policy_id,
+        Some(&expires_at.to_rfc3339()),
+    )?;
+
+    Ok((key.id, expires_at))
+}
+
+fn persist_state_snapshot(state: &SentinelState) {
+    if let Err(error) = storage::save_state(state) {
+        eprintln!("[sentinel] Failed to persist state: {}", error);
+    }
+}
+
+fn lease_seconds_remaining(state: &SentinelState) -> Option<i64> {
+    match (state.lease_expires_at, &state.status) {
+        (Some(lease_expiry), AgentStatus::Active) => {
+            Some(lease_expiry.signed_duration_since(Utc::now()).num_seconds().max(0))
+        }
+        _ => None,
+    }
+}
+
+fn build_status_response(state: &SentinelState) -> StatusResponse {
+    let remaining = lease_seconds_remaining(state);
+    StatusResponse {
+        status: state.status.clone(),
+        bridge_mode: state.bridge_mode.clone(),
+        agent_wallet: state.agent_wallet.clone(),
+        recovery_wallet: state.recovery_wallet.clone(),
+        policy: state.policy.clone(),
+        simulated_balance_usd: state.simulated_balance_usd,
+        total_spent_usd: state.total_spent_usd,
+        last_heartbeat: state.last_heartbeat,
+        lease_expires_at: state.lease_expires_at,
+        heartbeat_seconds_remaining: remaining,
+        lease_seconds_remaining: remaining,
+        freeze_reason: state.freeze_reason.clone(),
+        events: state.events.clone(),
+        ows_key_id: state.ows_key_id.clone(),
+        ows_policy_id: state.ows_policy_id.clone(),
+    }
+}
+
+fn normalize_vendors(vendors: &[String]) -> Vec<String> {
+    let mut normalized = Vec::new();
+    for vendor in vendors {
+        let trimmed = vendor.trim().to_ascii_lowercase();
+        if !trimmed.is_empty() && !normalized.iter().any(|existing| existing == &trimmed) {
+            normalized.push(trimmed);
+        }
+    }
+    normalized
+}
+
+fn vendors_from_target_rules(rules: &[VendorTargetRule]) -> Vec<String> {
+    let mut vendors = Vec::new();
+    for rule in rules {
+        let vendor = rule.vendor.trim().to_ascii_lowercase();
+        if !vendor.is_empty() && !vendors.iter().any(|existing| existing == &vendor) {
+            vendors.push(vendor);
+        }
+    }
+    vendors
+}
+
+fn validate_unique_target_rules(rules: &[VendorTargetRule]) -> Result<(), String> {
+    let mut seen_vendors = HashSet::new();
+    let mut seen_destinations = HashSet::new();
+
+    for rule in rules {
+        if rule.allowed_values.len() != 1 {
+            return Err("Each service name must map to exactly one destination.".to_string());
+        }
+
+        if !seen_vendors.insert(rule.vendor.clone()) {
+            return Err(format!("Duplicate service name '{}'.", rule.vendor));
+        }
+
+        let destination = rule.allowed_values[0].clone();
+        if !seen_destinations.insert(destination.clone()) {
+            return Err(format!("Duplicate destination '{}'.", destination));
+        }
+    }
+
+    Ok(())
+}
+
+// --- GET /api/presets/solana-x402 ---
+
+pub async fn solana_x402_preset() -> Json<Value> {
+    let payload: Value = serde_json::from_str(include_str!("../data/solana-x402-services.json"))
+        .expect("embedded Solana x402 preset JSON must be valid");
+    Json(payload)
+}
+
 /// Freeze the agent and revoke its OWS API key if one exists.
 fn freeze_agent(
     state: &mut SentinelState,
@@ -30,6 +150,7 @@ fn freeze_agent(
 ) {
     state.status = AgentStatus::Frozen;
     state.freeze_reason = Some(reason.clone());
+    state.lease_expires_at = None;
 
     // Revoke the OWS API key on freeze
     if let Some(key_id) = &state.ows_key_id {
@@ -93,19 +214,24 @@ pub async fn setup(State(state): State<AppState>) -> Result<Json<SetupResponse>,
     }
 
     // 4. Create OWS API key scoped to agent wallet + policy
-    let key_info = bridge.create_api_key(
-        "sentinel-agent-key",
+    let key_info = issue_leased_key(
+        bridge.as_ref(),
         &agent_wallet.name,
         policy_id,
+        Policy::default().heartbeat_timeout_sec,
     );
-    let ows_key_id = match &key_info {
-        Ok(info) => {
-            println!("[sentinel] OWS API key created: {}", info.id);
-            Some(info.id.clone())
+    let (ows_key_id, lease_expires_at) = match &key_info {
+        Ok((key_id, expires_at)) => {
+            println!(
+                "[sentinel] OWS API key created: {} (expires at {})",
+                key_id,
+                expires_at.to_rfc3339()
+            );
+            (Some(key_id.clone()), Some(*expires_at))
         }
         Err(e) => {
             println!("[sentinel] OWS key creation failed (non-fatal): {}", e);
-            None
+            (None, None)
         }
     };
 
@@ -117,6 +243,7 @@ pub async fn setup(State(state): State<AppState>) -> Result<Json<SetupResponse>,
     s.simulated_balance_usd = 100.0;
     s.total_spent_usd = 0.0;
     s.last_heartbeat = Some(Utc::now());
+    s.lease_expires_at = lease_expires_at;
     s.freeze_reason = None;
     s.events.clear();
     s.bridge_mode = bridge_mode;
@@ -144,6 +271,7 @@ pub async fn setup(State(state): State<AppState>) -> Result<Json<SetupResponse>,
         None,
         None,
     );
+    persist_state_snapshot(&s);
 
     Ok(Json(SetupResponse {
         status: s.status.clone(),
@@ -158,38 +286,21 @@ pub async fn setup(State(state): State<AppState>) -> Result<Json<SetupResponse>,
 
 pub async fn status(State(state): State<AppState>) -> Json<StatusResponse> {
     let mut s = state.write().await;
+    let mut state_changed = false;
 
     // Heartbeat timeout check: if timed out and still active, freeze
     if let Some(reason) = check_heartbeat_timeout(&s) {
         if s.status == AgentStatus::Active {
             freeze_agent(&mut s, reason, None, None);
+            state_changed = true;
         }
     }
 
-    let heartbeat_seconds_remaining = match (s.last_heartbeat, &s.status) {
-        (Some(last_hb), AgentStatus::Active) => {
-            let elapsed = Utc::now().signed_duration_since(last_hb).num_seconds();
-            Some((s.policy.heartbeat_timeout_sec as i64 - elapsed).max(0))
-        }
-        _ => None,
-    };
+    if state_changed {
+        persist_state_snapshot(&s);
+    }
 
-    Json(StatusResponse {
-        status: s.status.clone(),
-        bridge_mode: s.bridge_mode.clone(),
-        agent_wallet: s.agent_wallet.clone(),
-        recovery_wallet: s.recovery_wallet.clone(),
-        policy: s.policy.clone(),
-        simulated_balance_usd: s.simulated_balance_usd,
-        total_spent_usd: s.total_spent_usd,
-        last_heartbeat: s.last_heartbeat,
-        heartbeat_seconds_remaining,
-        lease_seconds_remaining: heartbeat_seconds_remaining,
-        freeze_reason: s.freeze_reason.clone(),
-        events: s.events.clone(),
-        ows_key_id: s.ows_key_id.clone(),
-        ows_policy_id: s.ows_policy_id.clone(),
-    })
+    Json(build_status_response(&s))
 }
 
 // --- POST /api/agent-action ---
@@ -246,6 +357,7 @@ pub async fn agent_action(
             );
         }
     }
+    persist_state_snapshot(&s);
 
     Json(ActionResponse {
         decision: result.decision,
@@ -269,16 +381,59 @@ pub async fn heartbeat(State(state): State<AppState>) -> Json<HeartbeatResponse>
         });
     }
 
+    let (bridge, bridge_mode) = make_bridge();
+    s.bridge_mode = bridge_mode;
+
+    let old_key_id = s.ows_key_id.clone();
+    let renewal_result = match (&s.agent_wallet, &s.ows_policy_id) {
+        (Some(wallet), Some(policy_id)) => issue_leased_key(
+            bridge.as_ref(),
+            &wallet.name,
+            policy_id,
+            s.policy.heartbeat_timeout_sec,
+        ),
+        _ => Err("Missing wallet or policy for lease renewal.".to_string()),
+    };
+
+    let (new_key_id, lease_expires_at) = match renewal_result {
+        Ok((key_id, expires_at)) => (key_id, expires_at),
+        Err(error) => {
+            println!("[sentinel] Lease renewal failed: {}", error);
+            return Json(HeartbeatResponse {
+                acknowledged: false,
+                reason: Some(format!("Failed to renew access lease: {}", error)),
+                next_deadline_sec: s
+                    .lease_expires_at
+                    .map(|expiry| (expiry.signed_duration_since(Utc::now()).num_seconds()).max(0) as u64),
+                lease_ttl_sec: None,
+            });
+        }
+    };
+
+    if let Some(key_id) = old_key_id.as_deref() {
+        match bridge.revoke_api_key(key_id) {
+            Ok(()) => println!("[sentinel] Previous OWS API key {} revoked during renewal", key_id),
+            Err(e) => println!("[sentinel] Previous key revoke during renewal failed: {}", e),
+        }
+    }
+
     s.last_heartbeat = Some(Utc::now());
+    s.lease_expires_at = Some(lease_expires_at);
+    s.ows_key_id = Some(new_key_id.clone());
 
     log_event(
         &mut s,
         EventType::HeartbeatReceived,
         EventSeverity::Info,
-        "Access lease renewed by agent heartbeat.",
+        &format!(
+            "Access lease renewed. Fresh OWS key {} valid until {}.",
+            new_key_id,
+            lease_expires_at.to_rfc3339()
+        ),
         None,
         None,
     );
+    persist_state_snapshot(&s);
 
     Json(HeartbeatResponse {
         acknowledged: true,
@@ -286,6 +441,148 @@ pub async fn heartbeat(State(state): State<AppState>) -> Json<HeartbeatResponse>
         next_deadline_sec: Some(s.policy.heartbeat_timeout_sec),
         lease_ttl_sec: Some(s.policy.heartbeat_timeout_sec),
     })
+}
+
+// --- POST /api/policy ---
+
+pub async fn update_policy(
+    State(state): State<AppState>,
+    Json(request): Json<PolicyUpdateRequest>,
+) -> Result<Json<StatusResponse>, (StatusCode, String)> {
+    let mut s = state.write().await;
+
+    println!(
+        "[sentinel] Policy update requested: max_spend_per_tx={:?}, heartbeat_timeout_sec={:?}, allowed_vendors={:?}, allowed_vendor_targets={:?}",
+        request.max_spend_per_tx,
+        request.heartbeat_timeout_sec,
+        request.allowed_vendors,
+        request.allowed_vendor_targets
+    );
+
+    let mut next_policy = s.policy.clone();
+
+    if let Some(max_spend_per_tx) = request.max_spend_per_tx {
+        if !max_spend_per_tx.is_finite() || max_spend_per_tx <= 0.0 {
+            return Err((StatusCode::BAD_REQUEST, "max_spend_per_tx must be a positive finite number.".to_string()));
+        }
+        next_policy.max_spend_per_tx = max_spend_per_tx;
+    }
+
+    if let Some(heartbeat_timeout_sec) = request.heartbeat_timeout_sec {
+        if heartbeat_timeout_sec == 0 {
+            return Err((StatusCode::BAD_REQUEST, "heartbeat_timeout_sec must be greater than 0.".to_string()));
+        }
+        next_policy.heartbeat_timeout_sec = heartbeat_timeout_sec;
+    }
+
+    if let Some(allowed_vendors) = request.allowed_vendors {
+        let normalized = normalize_vendors(&allowed_vendors);
+        if normalized.is_empty() {
+            return Err((StatusCode::BAD_REQUEST, "allowed_vendors must contain at least one non-empty vendor.".to_string()));
+        }
+        next_policy.allowed_vendors = normalized;
+    }
+
+    let target_rules_updated = request.allowed_vendor_targets.is_some();
+
+    if let Some(allowed_vendor_targets) = request.allowed_vendor_targets {
+        let normalized_rules = normalize_vendor_target_rules(&allowed_vendor_targets);
+        if normalized_rules.is_empty() {
+            return Err((StatusCode::BAD_REQUEST, "allowed_vendor_targets must contain at least one valid vendor target rule.".to_string()));
+        }
+
+        validate_unique_target_rules(&normalized_rules)
+            .map_err(|message| (StatusCode::BAD_REQUEST, message))?;
+
+        let target_rule_vendors = vendors_from_target_rules(&normalized_rules);
+        if !target_rule_vendors.iter().all(|vendor| next_policy.allowed_vendors.iter().any(|allowed| allowed == vendor)) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Every target rule vendor must also appear in allowed_vendors.".to_string(),
+            ));
+        }
+
+        next_policy.allowed_vendor_targets = normalized_rules;
+    }
+
+    if !target_rules_updated {
+        next_policy.allowed_vendor_targets
+            .retain(|rule| next_policy.allowed_vendors.iter().any(|allowed| allowed == &rule.vendor));
+    }
+
+    let ttl_changed = next_policy.heartbeat_timeout_sec != s.policy.heartbeat_timeout_sec;
+    let previous_key_id = s.ows_key_id.clone();
+
+    if ttl_changed && s.status == AgentStatus::Active {
+        let (bridge, bridge_mode) = make_bridge();
+        s.bridge_mode = bridge_mode;
+
+        let (new_key_id, lease_expires_at) = match (&s.agent_wallet, &s.ows_policy_id) {
+            (Some(wallet), Some(policy_id)) => issue_leased_key(
+                bridge.as_ref(),
+                &wallet.name,
+                policy_id,
+                next_policy.heartbeat_timeout_sec,
+            )
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed to rotate OWS key for new lease ttl: {}", error),
+                )
+            })?,
+            _ => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "Cannot rotate lease without an initialized wallet and policy.".to_string(),
+                ))
+            }
+        };
+
+        if let Some(old_key_id) = previous_key_id.as_deref() {
+            if let Err(error) = bridge.revoke_api_key(old_key_id) {
+                eprintln!("[sentinel] Failed to revoke previous OWS key during policy update: {}", error);
+            }
+        }
+
+        s.ows_key_id = Some(new_key_id.clone());
+        s.lease_expires_at = Some(lease_expires_at);
+        s.last_heartbeat = Some(Utc::now());
+
+        log_event(
+            &mut s,
+            EventType::KeyReissued,
+            EventSeverity::Info,
+            &format!(
+                "Lease ttl updated to {}s. Fresh OWS API key issued: {}.",
+                next_policy.heartbeat_timeout_sec,
+                new_key_id
+            ),
+            None,
+            None,
+        );
+    }
+
+    s.policy = next_policy.clone();
+
+    log_event(
+        &mut s,
+        EventType::PolicyUpdated,
+        EventSeverity::Info,
+        &format!(
+            "Operator updated policy. max/tx=${:.2}, lease_ttl={}s, vendors={:?}, target_rules={}.",
+            next_policy.max_spend_per_tx,
+            next_policy.heartbeat_timeout_sec,
+            next_policy.allowed_vendors,
+            next_policy.allowed_vendor_targets.len()
+        ),
+        None,
+        None,
+    );
+
+    persist_state_snapshot(&s);
+    println!("[sentinel] Policy updated successfully");
+
+    Ok(Json(build_status_response(&s)))
 }
 
 // --- POST /api/unfreeze ---
@@ -307,18 +604,32 @@ pub async fn unfreeze(State(state): State<AppState>) -> Json<UnfreezeResponse> {
     // Reissue a fresh OWS API key scoped to the same wallet + policy
     let new_key_id = match (&s.agent_wallet, &s.ows_policy_id) {
         (Some(wallet), Some(policy_id)) => {
-            match bridge.create_api_key("sentinel-agent-key", &wallet.name, policy_id) {
-                Ok(info) => {
-                    println!("[sentinel] New OWS API key issued: {}", info.id);
-                    Some(info.id)
+            match issue_leased_key(
+                bridge.as_ref(),
+                &wallet.name,
+                policy_id,
+                s.policy.heartbeat_timeout_sec,
+            ) {
+                Ok((key_id, expires_at)) => {
+                    println!(
+                        "[sentinel] New OWS API key issued: {} (expires at {})",
+                        key_id,
+                        expires_at.to_rfc3339()
+                    );
+                    s.lease_expires_at = Some(expires_at);
+                    Some(key_id)
                 }
                 Err(e) => {
                     println!("[sentinel] Key reissue failed: {}", e);
+                    s.lease_expires_at = None;
                     None
                 }
             }
         }
-        _ => None,
+        _ => {
+            s.lease_expires_at = None;
+            None
+        }
     };
 
     // Restore active state
@@ -327,12 +638,17 @@ pub async fn unfreeze(State(state): State<AppState>) -> Json<UnfreezeResponse> {
     s.last_heartbeat = Some(Utc::now()); // Reset the heartbeat clock
     s.ows_key_id = new_key_id.clone();
 
+    let lease_ttl_sec = s.policy.heartbeat_timeout_sec;
     if let Some(key_id) = &new_key_id {
         log_event(
             &mut s,
             EventType::KeyReissued,
             EventSeverity::Info,
-            &format!("Fresh OWS API key issued: {}", key_id),
+            &format!(
+                "Fresh OWS API key issued: {}. Access lease restored for {}s.",
+                key_id,
+                lease_ttl_sec
+            ),
             None,
             None,
         );
@@ -351,6 +667,7 @@ pub async fn unfreeze(State(state): State<AppState>) -> Json<UnfreezeResponse> {
         None,
         None,
     );
+    persist_state_snapshot(&s);
 
     Json(UnfreezeResponse {
         status: s.status.clone(),
@@ -406,10 +723,95 @@ pub async fn reset(State(state): State<AppState>) -> Json<ResetResponse> {
         None,
         None,
     );
+    persist_state_snapshot(&s);
 
     Json(ResetResponse {
         reset: true,
         status: s.status.clone(),
         events: s.events.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_unique_target_rules;
+    use crate::types::{TargetType, VendorTargetRule};
+
+    #[test]
+    fn unique_target_rules_pass_validation() {
+        let rules = vec![
+            VendorTargetRule {
+                vendor: "openai".to_string(),
+                target_type: TargetType::HttpHost,
+                allowed_values: vec!["api.openai.com".to_string()],
+            },
+            VendorTargetRule {
+                vendor: "firecrawl".to_string(),
+                target_type: TargetType::HttpHost,
+                allowed_values: vec!["api.firecrawl.dev".to_string()],
+            },
+        ];
+
+        assert!(validate_unique_target_rules(&rules).is_ok());
+    }
+
+    #[test]
+    fn duplicate_vendor_is_rejected() {
+        let rules = vec![
+            VendorTargetRule {
+                vendor: "openai".to_string(),
+                target_type: TargetType::HttpHost,
+                allowed_values: vec!["api.openai.com".to_string()],
+            },
+            VendorTargetRule {
+                vendor: "openai".to_string(),
+                target_type: TargetType::HttpHost,
+                allowed_values: vec!["api.openai.com".to_string()],
+            },
+        ];
+
+        let result = validate_unique_target_rules(&rules);
+
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Duplicate service name"));
+    }
+
+    #[test]
+    fn duplicate_destination_is_rejected() {
+        let rules = vec![
+            VendorTargetRule {
+                vendor: "openai".to_string(),
+                target_type: TargetType::HttpHost,
+                allowed_values: vec!["api.openai.com".to_string()],
+            },
+            VendorTargetRule {
+                vendor: "my-openai-proxy".to_string(),
+                target_type: TargetType::HttpHost,
+                allowed_values: vec!["api.openai.com".to_string()],
+            },
+        ];
+
+        let result = validate_unique_target_rules(&rules);
+
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("Duplicate destination"));
+    }
+
+    #[test]
+    fn same_host_with_different_paths_is_allowed() {
+        let rules = vec![
+            VendorTargetRule {
+                vendor: "blocksearch-transfers".to_string(),
+                target_type: TargetType::HttpHost,
+                allowed_values: vec!["blocksearch.dev/api/transfers".to_string()],
+            },
+            VendorTargetRule {
+                vendor: "blocksearch-entity-search".to_string(),
+                target_type: TargetType::HttpHost,
+                allowed_values: vec!["blocksearch.dev/api/entity/search".to_string()],
+            },
+        ];
+
+        assert!(validate_unique_target_rules(&rules).is_ok());
+    }
 }

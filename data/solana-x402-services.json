@@ -1,0 +1,71 @@
+{
+  "generated_at_utc": "2026-04-04T10:30:00Z",
+  "source": "Coinbase x402 discovery API, filtered for accepts[].network == solana",
+  "network": "solana",
+  "asset": {
+    "symbol": "USDC",
+    "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+  },
+  "services": [
+    {
+      "vendor": "xhashtag-twitter-reach",
+      "target_value": "https://dev-api2.xhashtag.io/api/v1/proxy/0ccb65df-d937-423c-946b-6967bf94a2f7/twitter-reach",
+      "price_usdc": 0.001,
+      "raw_max_amount_required": "1000"
+    },
+    {
+      "vendor": "blocksearch-transfers",
+      "target_value": "https://blocksearch.dev/api/transfers",
+      "price_usdc": 0.01,
+      "raw_max_amount_required": "10000"
+    },
+    {
+      "vendor": "blocksearch-entity-search",
+      "target_value": "https://blocksearch.dev/api/entity/search",
+      "price_usdc": 0.01,
+      "raw_max_amount_required": "10000"
+    },
+    {
+      "vendor": "blocksearch-entity-flow",
+      "target_value": "https://blocksearch.dev/api/entity/flow",
+      "price_usdc": 0.01,
+      "raw_max_amount_required": "10000"
+    },
+    {
+      "vendor": "blocksearch-insights-list",
+      "target_value": "https://blocksearch.dev/api/insights/list",
+      "price_usdc": 0.01,
+      "raw_max_amount_required": "10000"
+    },
+    {
+      "vendor": "blocksearch-insights-trending",
+      "target_value": "https://blocksearch.dev/api/insights/trending",
+      "price_usdc": 0.01,
+      "raw_max_amount_required": "10000"
+    },
+    {
+      "vendor": "emc2-einstein-report",
+      "target_value": "https://emc2ai.io/x402/einstein/report",
+      "price_usdc": 0.5,
+      "raw_max_amount_required": "500000"
+    },
+    {
+      "vendor": "emc2-zora-volume",
+      "target_value": "https://emc2ai.io/x402/bitquery/zora-volume/raw",
+      "price_usdc": 0.6,
+      "raw_max_amount_required": "600000"
+    },
+    {
+      "vendor": "emc2-smart-money",
+      "target_value": "https://emc2ai.io/x402/bitquery/smart-money/raw",
+      "price_usdc": 0.85,
+      "raw_max_amount_required": "850000"
+    },
+    {
+      "vendor": "emc2-rug-pull-scanner",
+      "target_value": "https://emc2ai.io/x402/bitquery/rug-pull-scanner/raw",
+      "price_usdc": 1.0,
+      "raw_max_amount_required": "1000000"
+    }
+  ]
+}
